@@ -1,0 +1,77 @@
+{
+  "always": [
+    "Taskfile.yaml",
+    "mise.toml",
+    ".github/workflows/check.yaml",
+    ".github/affected-checks*.json",
+    "src/**",
+    "checks.toml",
+    "pyproject.toml",
+    "uv.lock",
+    "tests/**",
+    "hooks/git/**"
+  ],
+  "actions-lint": [
+    ".github/workflows/**",
+    ".github/actionlint.yaml"
+  ],
+  "agents-md": [
+    "**/AGENTS.md",
+    "**/CLAUDE.md",
+    "scripts/check_agents_md.py"
+  ],
+  "commit-signoff": [
+    "**"
+  ],
+  "commit-subjects": [
+    "**"
+  ],
+  "gitignore": [
+    ".gitignore"
+  ],
+  "license-headers": [
+    "**"
+  ],
+  "license-spdx": [
+    "**"
+  ],
+  "renovate-config": [
+    "renovate.json"
+  ],
+  "scripts-lint": [
+    "**/*.py"
+  ],
+  "scripts-test": [
+    "**/*.py"
+  ],
+  "spelling": [
+    "**"
+  ],
+  "wording": [
+    "**/*.md",
+    "**/*.mdx",
+    "**/*.yaml",
+    "**/*.yml",
+    "**/*.json"
+  ],
+  "package-lint": [
+    "scripts/build_archive.py",
+    "release-me.yaml",
+    ".github/workflows/release.yaml"
+  ],
+  "package-types": [
+    "scripts/build_archive.py",
+    "release-me.yaml",
+    ".github/workflows/release.yaml"
+  ],
+  "package-test": [
+    "scripts/build_archive.py",
+    "release-me.yaml",
+    ".github/workflows/release.yaml"
+  ],
+  "release-build": [
+    "scripts/build_archive.py",
+    "release-me.yaml",
+    ".github/workflows/release.yaml"
+  ]
+}
