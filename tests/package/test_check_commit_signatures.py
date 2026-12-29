@@ -119,6 +119,10 @@ class EventCommits(Environment):
         status, _, err = self.run_check(self.listing(self.COMMITS))
         assert (status, err) == (0, "")
 
+    def test_duplicate_with_matching_head_and_count(self) -> None:
+        status, _, _ = self.run_check(self.listing([self.COMMITS[-1]] * 2))
+        assert status == 2
+
     def test_another_head_is_status_two(self) -> None:
         self.write_event(head="c" * 40)
         status, _, err = self.run_check(self.listing(self.COMMITS))

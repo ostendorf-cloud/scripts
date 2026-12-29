@@ -285,3 +285,25 @@ def test_literal_carriage_return(repo: Path, capsys: pytest.CaptureFixture[str])
     assert main(["license-headers", "--fix"]) == 0
     assert source.read_bytes() == header + b"x = 1\n"
     assert control.read_bytes() == header
+
+
+def test_license_exclusion_boundaries(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "LICENSE").write_bytes(b"Elastic License 2.0\n")
+    (repo / "checks.toml").write_bytes(b'[license]\nexclude=["pages/Notice.vue", "pages/legal/"]\n')
+    skipped = ["pages/Notice.vue", "pages/legal/de/Terms.vue"]
+    checked = ["pages/NoticeList.vue", "pages/legalize/Terms.vue"]
+    for path in skipped + checked:
+        file = repo / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"<template/>\n")
+    for command in ("license-headers", "license-spdx"):
+        assert main([command]) == 1
+        error = capsys.readouterr().err
+        for path in skipped:
+            assert path not in error
+        for path in checked:
+            assert path in error
+    assert main(["license-headers", "--fix"]) == 0
+    assert main(["license-spdx"]) == 0
+    for path in skipped:
+        assert (repo / path).read_bytes() == b"<template/>\n"
