@@ -1,0 +1,3 @@
+[spelling]
+# The dictionary and its test inputs contain the forms that the rule reports.
+exclude = ["src/oc_checks/check_spelling.py", "tests/package/test_check_spelling.py", "tests/package/test_cli.py", "CHANGELOG.md"]

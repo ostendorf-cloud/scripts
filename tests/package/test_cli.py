@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: Apache-2.0
+import http.client
+import json
+import subprocess
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from oc_checks import check_commit_signatures as signatures
+from oc_checks.cli import main
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    child = tmp_path / "with spaces"
+    child.mkdir()
+    monkeypatch.chdir(child)
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[other]",
+        "[license]\nexclude=true",
+        "[wording]\nwrong=[]",
+        '[license]\nexclude=["../x"]',
+        '[spelling]\nexclude=["/tmp"]',
+        "[license]\ncopyright=1",
+        "[spelling]\nwords=[1]",
+        '[wording.formal_keys]\n"de.json"="key"',
+        "[broken",
+    ],
+)
+def test_invalid_settings(repo: Path, text: str) -> None:
+    (repo / "checks.toml").write_text(text, encoding="utf-8")
+    assert main(["spelling"]) == 2
+
+
+def test_spelling_profile(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "checks.toml").write_text(
+        '[spelling]\nwords=["colour"]\nexclude=["docs","lang/de-*"]', encoding="utf-8"
+    )
+    for path in ["docs/note", "lang/de-at", "docs2/note"]:
+        target = repo / path
+        target.parent.mkdir()
+        target.write_text("colour Deserialise", encoding="utf-8")
+    assert main(["spelling"]) == 1
+    error = capsys.readouterr().err
+    assert 'docs2/note:1:8: "Deserialise" -> "Deserialize"' in error
+    assert "docs/note" not in error and "lang/de" not in error and "colour" not in error
+
+
+def test_formal_key_boundary(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "checks.toml").write_text(
+        '[wording.formal_keys]\n"lang/de.json"=["privacy"]', encoding="utf-8"
+    )
+    (repo / "lang").mkdir()
+    file = repo / "lang/de.json"
+    file.write_text(json.dumps({"privacy": {"text": "Lesen Sie das."}}), encoding="utf-8")
+    assert main(["wording"]) == 0
+    file.write_text(
+        json.dumps({"privacy": "Lesen Sie das. 🚀", "next": "Sehen Sie das."}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    assert main(["wording"]) == 1
+    error = capsys.readouterr().err
+    assert error.count('"Sie"') == 1 and "no emoji" in error
+
+
+def test_holder_and_swift(repo: Path) -> None:
+    (repo / "LICENSE").write_text("Elastic License 2.0\n", encoding="utf-8")
+    (repo / "checks.toml").write_text(
+        '[license]\ncopyright="Copyright Example"\nexclude=["provider","page.sh"]', encoding="utf-8"
+    )
+    (repo / "page.sh").write_bytes(b"exit 0")
+    swift = repo / "Package.swift"
+    prefix = b"// swift-tools-version: 6.0\r\n"
+    body = b"// SPDX-License-Identifier: Elastic-2.0\r\n\r\nlet a = 1\r\n"
+    original = prefix + b"// Copyright Other\r\n" + body
+    swift.write_bytes(original)
+    assert main(["license-headers"]) == 1 and swift.read_bytes() == original
+    swift.write_bytes(prefix + body)
+    shell = repo / "page2.sh"
+    shell.write_bytes(b"#!/bin/sh\nexit 0\n")
+    for _ in range(2):
+        assert main(["license-headers", "--fix"]) == 0
+        assert swift.read_bytes() == prefix + b"// Copyright Example\r\n" + body
+        assert shell.read_bytes().startswith(b"#!/bin/sh\n# Copyright Example\n# SPDX-")
+    assert main(["license-spdx"]) == 0
+
+
+@pytest.mark.parametrize("subject", ["feat: add #23 items", "feat: add (23)", "fix: read ( # 1 )"])
+def test_relative_message_and_numbers(repo: Path, subject: str) -> None:
+    message = Path("message file")
+    message.write_text(subject + "\n\nSigned-off-by: Example <a@example.org>\n", encoding="utf-8")
+    assert main(["commit-msg", str(message)]) == 1
+
+
+def test_explicit_missing_base(repo: Path) -> None:
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=a@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qs",
+            "--allow-empty",
+            "-m",
+            "feat: begin",
+        ],
+        check=True,
+    )
+    assert main(["commit-subjects"]) == 0
+    assert main(["commit-subjects", "--base", "origin/main"]) == 1
+    worktree = repo.parent / (repo.name + " linked")
+    subprocess.run(["git", "worktree", "add", "--detach", str(worktree)], check=True)
+    (worktree / "a.md").write_text("colour", encoding="utf-8")
+    assert subprocess.run(["oc-checks", "spelling"], cwd=worktree).returncode == 1
+
+
+def test_bad_pages_and_credentials(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    event = tmp_path / "event"
+    sha = "a" * 40
+    event.write_text(
+        json.dumps({"pull_request": {"head": {"sha": sha}, "commits": 1, "number": 2}}),
+        encoding="utf-8",
+    )
+    secret = tmp_path.name
+    env = {
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_TOKEN": secret,
+        "GITHUB_REPOSITORY": "example/project",
+    }
+    entry = {"sha": sha, "commit": {"verification": {"verified": True}}}
+    for page in [None, {}, [1], [{}], [{"sha": sha, "commit": []}], [entry, entry], [entry] * 101]:
+        assert signatures.run(env, Mock(return_value=page)) == 2
+    for verdict in [1, "true", None]:
+        assert (
+            signatures.run(
+                env,
+                Mock(
+                    return_value=[{"sha": sha, "commit": {"verification": {"verified": verdict}}}]
+                ),
+            )
+            == 1
+        )
+    assert signatures.run(env, Mock(side_effect=OSError(secret))) == 2
+    fetch = Mock()
+    assert signatures.run(env | {"GITHUB_API_URL": "https://example.org"}, fetch) == 2
+    fetch.assert_not_called()
+    pause = Mock()
+    with pytest.raises(http.client.IncompleteRead):
+        signatures.fetch_page(
+            "https://api.github.com/",
+            secret,
+            Mock(side_effect=http.client.IncompleteRead(b"")),
+            pause,
+        )
+    assert pause.call_count == 2
+    assert secret not in capsys.readouterr().err
+
+
+def test_swift_and_fifth_line(repo: Path) -> None:
+    (repo / "LICENSE").write_text("Elastic License 2.0\n", encoding="utf-8")
+    swift = repo / "Package.swift"
+    swift.write_bytes(b"// swift-tools-version:6.0\nlet a = 1\n")
+    assert main(["license-headers", "--fix"]) == 0
+    assert swift.read_bytes() == (
+        b"// swift-tools-version:6.0\n// SPDX-License-Identifier: Elastic-2.0\n\nlet a = 1\n"
+    )
+    (repo / "checks.toml").write_text('[license]\ncopyright="Copyright Example"', encoding="utf-8")
+    edge = repo / "edge.py"
+    original = b"\n" * 4 + b"# SPDX-License-Identifier: Elastic-2.0\n"
+    edge.write_bytes(original)
+    assert main(["license-headers", "--fix"]) == 2
+    assert edge.read_bytes() == original
+
+
+def test_merge_is_skipped(repo: Path) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=a@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            check=True,
+        )
+
+    git("commit", "--allow-empty", "-sm", "feat: start")
+    git("branch", "topic")
+    git("commit", "--allow-empty", "-sm", "feat: continue")
+    git("branch", "other")
+    git("switch", "topic")
+    git("commit", "--allow-empty", "-sm", "feat: branch")
+    git("merge", "--no-ff", "other", "-m", "invalid merge subject")
+    assert main(["commit-signoff"]) == main(["commit-subjects"]) == 0
