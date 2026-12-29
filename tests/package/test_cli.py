@@ -218,3 +218,65 @@ def test_fix_requires_the_full_option(repo: Path) -> None:
         main(["license-headers", "--fi"])
     assert error.value.code == 2
     assert target.read_bytes() == b"value = 1\n"
+
+
+@pytest.mark.parametrize("command", ["license-headers", "license-spdx"])
+def test_license_input(repo: Path, command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    outside = repo.with_name(repo.name + "-notice")
+    notice = repo / "LICENSE"
+    outside.write_bytes(b"Neutral sentinel\n")
+    notice.symlink_to(outside)
+    assert main([command]) == 2
+    assert "sentinel" not in capsys.readouterr().err
+    outside.write_bytes(b"Elastic License 2.0\n")
+    assert main([command]) == 2
+    notice.unlink()
+    notice.write_bytes(b"Neutral sentinel\n")
+    assert main([command]) == 2
+    assert "sentinel" not in capsys.readouterr().err
+
+
+def test_replaced_directory(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    folder = repo / "notes"
+    folder.mkdir()
+    (folder / "example.md").write_text("Neutral colour 🚀", encoding="utf-8")
+    (repo / "control.md").write_bytes(b"Example")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    outside = folder.rename(repo.with_name(repo.name + "-notes"))
+    folder.symlink_to(outside)
+    for command in ("wording", "spelling"):
+        assert main([command]) == 0
+        assert "example.md" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("first", [b"# Example", b""])
+def test_second_line_cookie(repo: Path, first: bytes) -> None:
+    (repo / "LICENSE").write_bytes(b"Elastic License 2.0\n")
+    (repo / "checks.toml").write_bytes(b'[license]\ncopyright="Copyright Example"')
+    prefix = first + b"\r\n# coding: latin-1\r\n"
+    body = b"value = 'caf\xe9'\r\n"
+    file = repo / "example.py"
+    file.write_bytes(prefix + body)
+    for _ in range(2):
+        assert main(["license-headers", "--fix"]) == 0
+        assert file.read_bytes() == (
+            prefix + b"# Copyright Example\r\n# SPDX-License-Identifier: Elastic-2.0\r\n" + body
+        )
+
+
+def test_literal_carriage_return(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "LICENSE").write_bytes(b"Elastic License 2.0\n")
+    control = repo / "control.py"
+    header = b"# SPDX-License-Identifier: Elastic-2.0\n"
+    control.write_bytes(header)
+    source = repo / "a\rb.py"
+    source.write_bytes(b"x = 1\n")
+    note = repo / "a\rb.md"
+    note.write_text("colour 🚀", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    for command in ("spelling", "wording"):
+        assert main([command]) == 1
+        assert note.name in capsys.readouterr().err
+    assert main(["license-headers", "--fix"]) == 0
+    assert source.read_bytes() == header + b"x = 1\n"
+    assert control.read_bytes() == header

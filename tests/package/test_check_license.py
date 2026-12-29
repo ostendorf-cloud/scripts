@@ -41,6 +41,7 @@ class Headers(unittest.TestCase):
             code, _, err = run(check_license_headers.main, root=root)
             self.assertEqual(code, 1)
             self.assertIn("b/c.go:1: no SPDX-License-Identifier", err)
+            self.assertIn("oc-checks license-headers --fix", err)
             self.assertNotIn("a.py", err)
 
     def test_the_check_changes_nothing(self):

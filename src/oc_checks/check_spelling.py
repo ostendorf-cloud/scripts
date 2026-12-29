@@ -8,7 +8,7 @@ import sys
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-from .license_files import listed_files
+from .license_files import listed_files, regular_file
 from .settings import current, excluded
 from .text_files import json_values
 
@@ -376,7 +376,7 @@ def scan(root: Path, files: Iterable[str]) -> tuple[list[str], int]:
     for path in files:
         if exempt(path):
             continue
-        if (root / path).is_symlink() or not (root / path).is_file():
+        if not regular_file(root / path):
             continue
         try:
             text = (root / path).read_text(encoding="utf-8")

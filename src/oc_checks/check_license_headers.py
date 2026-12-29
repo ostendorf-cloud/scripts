@@ -31,7 +31,7 @@ def missing_header(root: Path, files: Sequence[str]) -> list[str]:
 def add_headers(root: Path, files: Sequence[str], identifier: str) -> None:
     for file in files:
         path = root / file
-        with path.open(encoding="utf-8", newline="") as handle:
+        with path.open(encoding="utf-8", errors="surrogateescape", newline="") as handle:
             text = handle.read()
         style = license_files.style_of(file)
         if style is None:
@@ -39,7 +39,7 @@ def add_headers(root: Path, files: Sequence[str], identifier: str) -> None:
         updated = license_files.with_header(text, style, identifier)
         if license_files.find_identifier(updated) is None:
             raise ValueError(f"{file}:1: make room for the header in the first five lines")
-        with path.open("w", encoding="utf-8", newline="") as handle:
+        with path.open("w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
             handle.write(updated)
 
 
@@ -49,12 +49,12 @@ def main(argv: Sequence[str], root: Path | None = None) -> int:
         return 2
     base = Path.cwd() if root is None else root
     license_path = base / "LICENSE"
-    if not license_path.is_file():
-        print(f"LICENSE not found at {license_path}", file=sys.stderr)
+    if not license_files.regular_file(license_path):
+        print(f"Expected a regular LICENSE at {license_path}", file=sys.stderr)
         return 2
-    identifier, first, second = license_files.identify(license_path.read_text(encoding="utf-8"))
+    identifier, _, _ = license_files.identify(license_path.read_text(encoding="utf-8"))
     if identifier is None:
-        print(f"LICENSE is not recognized: opens with '{first}' / '{second}'.", file=sys.stderr)
+        print("LICENSE is not recognized.", file=sys.stderr)
         return 2
 
     files = license_files.covered_files(base)
@@ -73,7 +73,7 @@ def main(argv: Sequence[str], root: Path | None = None) -> int:
         )
     if missing:
         print(
-            f"{len(missing)} files lack the header. Run license-headers --fix",
+            f"{len(missing)} files lack the header. Run oc-checks license-headers --fix",
             file=sys.stderr,
         )
         return 1

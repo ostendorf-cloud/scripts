@@ -39,12 +39,12 @@ def main(argv: Sequence[str], root: Path | None = None) -> int:
         return 2
     base = Path.cwd() if root is None else root
     license_path = base / "LICENSE"
-    if not license_path.is_file():
-        print(f"LICENSE not found at {license_path}", file=sys.stderr)
+    if not license_files.regular_file(license_path):
+        print(f"Expected a regular LICENSE at {license_path}", file=sys.stderr)
         return 2
-    expected, first, second = license_files.identify(license_path.read_text(encoding="utf-8"))
+    expected, _, _ = license_files.identify(license_path.read_text(encoding="utf-8"))
     if expected is None:
-        print(f"LICENSE is not recognized: opens with '{first}' / '{second}'.", file=sys.stderr)
+        print("LICENSE is not recognized.", file=sys.stderr)
         print("Add its SPDX identifier to the table in the license rules.", file=sys.stderr)
         return 2
 

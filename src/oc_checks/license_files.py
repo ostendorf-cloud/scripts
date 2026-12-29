@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -106,7 +107,13 @@ def with_header(text: str, style: str, identifier: str) -> str:
     if lines and lines[0].startswith(("#!", "// swift-tools-version:")):
         index = 1
     if style == "#" and index < len(lines):
-        if CODING_COOKIE.match(lines[index]) and index < 2:
+        if (
+            len(lines) > 1
+            and CODING_COOKIE.match(lines[1])
+            and (not lines[0].strip() or lines[0].lstrip().startswith("#"))
+        ):
+            index = 2
+        elif CODING_COOKIE.match(lines[index]):
             index += 1
         while index < len(lines) and DIRECTIVE.match(lines[index]):
             index += 1
@@ -134,10 +141,12 @@ def listed_files(root: Path) -> list[str]:
         cwd=root,
         check=True,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
     )
-    return sorted({path for path in result.stdout.split("\0") if path})
+    return sorted({os.fsdecode(path) for path in result.stdout.split(b"\0") if path})
+
+
+def regular_file(path: Path) -> bool:
+    return path.is_file() and path.resolve() == path.absolute()
 
 
 def covered_files(root: Path) -> list[str]:
@@ -145,7 +154,7 @@ def covered_files(root: Path) -> list[str]:
     found = []
     for path in listed_files(root):
         full = root / path
-        if style_of(path) is None or not full.is_file() or full.resolve() != full.absolute():
+        if style_of(path) is None or not regular_file(full):
             continue
         text = full.read_text(encoding="utf-8", errors="replace")
         if text.strip() and not is_generated(text):
