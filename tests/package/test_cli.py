@@ -254,19 +254,25 @@ def test_replaced_directory(repo: Path, capsys: pytest.CaptureFixture[str]) -> N
         assert "example.md" not in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("first", [b"# Example", b""])
+@pytest.mark.parametrize("first", [b"# Example", b"", b"# SPDX-License-Identifier: MIT"])
 def test_second_line_cookie(repo: Path, first: bytes) -> None:
     (repo / "LICENSE").write_bytes(b"Elastic License 2.0\n")
     (repo / "checks.toml").write_bytes(b'[license]\ncopyright="Copyright Example"')
-    prefix = first + b"\r\n# coding: latin-1\r\n"
+    cookie = b"# coding: latin-1\r\n"
     body = b"value = 'caf\xe9'\r\n"
     file = repo / "example.py"
-    file.write_bytes(prefix + body)
+    source = first + b"\r\n" + cookie + body
+    compile(source, str(file), "exec")
+    file.write_bytes(source)
+    existing = first.startswith(b"# SPDX-")
+    prefix = cookie if existing else first + b"\r\n" + cookie
+    license_line = first if existing else b"# SPDX-License-Identifier: Elastic-2.0"
+    expected = prefix + b"# Copyright Example\r\n" + license_line + b"\r\n" + body
     for _ in range(2):
         assert main(["license-headers", "--fix"]) == 0
-        assert file.read_bytes() == (
-            prefix + b"# Copyright Example\r\n# SPDX-License-Identifier: Elastic-2.0\r\n" + body
-        )
+        repaired = file.read_bytes()
+        compile(repaired, str(file), "exec")
+        assert repaired == expected
 
 
 def test_literal_carriage_return(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:

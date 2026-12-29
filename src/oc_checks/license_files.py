@@ -112,6 +112,8 @@ def with_header(text: str, style: str, identifier: str) -> str:
             and CODING_COOKIE.match(lines[1])
             and (not lines[0].strip() or lines[0].lstrip().startswith("#"))
         ):
+            if SPDX.search(lines[0]):
+                lines[0], lines[1] = lines[1], lines[0]
             index = 2
         elif CODING_COOKIE.match(lines[index]):
             index += 1
