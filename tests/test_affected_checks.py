@@ -82,6 +82,10 @@ class CheckJobs(unittest.TestCase):
 
 
 class Main(unittest.TestCase):
+    def setUp(self) -> None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.enterContext(unittest.mock.patch.dict(os.environ, env, clear=True))
+
     def write_map(self, root: Path, name: str, data: object) -> None:
         directory = root / ".github"
         directory.mkdir(exist_ok=True)
@@ -127,11 +131,7 @@ class Main(unittest.TestCase):
         self.assertEqual(changed, [os.fsdecode(path) for path in paths])
 
     def test_a_pull_request_with_one_newline_path(self) -> None:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        with (
-            unittest.mock.patch.dict(os.environ, env, clear=True),
-            tempfile.TemporaryDirectory() as directory,
-        ):
+        with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.write_map(root, "affected-checks.json", {"py": ["**/*.py"], "md": ["**/*.md"]})
             git = ["git", "-c", "user.name=a", "-c", "user.email=a@example.com"]
@@ -154,7 +154,7 @@ class Main(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(out.getvalue()), ["py"])
 
-    def test_a_moved_file_counts_with_its_old_path(self):
+    def test_a_moved_file_counts_with_its_old_path(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "old").mkdir()
