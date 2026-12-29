@@ -29,7 +29,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument("--base")
         command.add_argument("--head", default="HEAD")
     commands.add_parser("commit-signatures")
-    commands.add_parser("license-headers").add_argument("--fix", action="store_true")
+    commands.add_parser("license-headers", allow_abbrev=False).add_argument(
+        "--fix", action="store_true"
+    )
     checks = {
         "license-spdx": check_license_spdx.main,
         "spelling": check_spelling.main,

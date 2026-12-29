@@ -208,3 +208,13 @@ def test_merge_is_skipped(repo: Path) -> None:
     git("commit", "--allow-empty", "-sm", "feat: branch")
     git("merge", "--no-ff", "other", "-m", "invalid merge subject")
     assert main(["commit-signoff"]) == main(["commit-subjects"]) == 0
+
+
+def test_fix_requires_the_full_option(repo: Path) -> None:
+    (repo / "LICENSE").write_text("Elastic License 2.0\n", encoding="utf-8")
+    target = repo / "example.py"
+    target.write_bytes(b"value = 1\n")
+    with pytest.raises(SystemExit) as error:
+        main(["license-headers", "--fi"])
+    assert error.value.code == 2
+    assert target.read_bytes() == b"value = 1\n"
