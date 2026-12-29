@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# release-me opens and updates the release pull request. The merge of that pull request is the
+# approval: this workflow then tags the commit and creates the release. Nobody runs a release by
+# hand. The assets job signs and attaches the portable command to a draft.
+# Only publish makes the draft public.
+#
+# Needs the variable GH_APP_RELEASE_CLIENT_ID and the secret GH_APP_RELEASE_PRIVATE_KEY of a
+# GitHub App that is installed on this repository with write access to contents, pull requests
+# and issues. Set them on the organization, or on this repository to override the organization.
+# Without the variable the job is skipped, not failed.
+name: release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [labeled, unlabeled]
+
+permissions:
+  contents: read
+
+# A label event has a group of its own, so it never cancels or displaces a publishing run.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && 'release-label' || 'release' }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A label event only counts on a release pull request of this repository. The list is the
+    # default of release-me.yaml, spelled out: a condition cannot read the configuration.
+    if: >-
+      vars.GH_APP_RELEASE_CLIENT_ID != '' &&
+      (github.event_name == 'push' ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'release-me/') &&
+      contains(
+        fromJSON('["release: pending", "release: tagged", "release: alpha", "release: beta", "release: rc"]'),
+        github.event.label.name
+      )))
+    outputs:
+      released: ${{ steps.release-me.outputs.released }}
+      tag: ${{ fromJSON(steps.release-me.outputs.components).main.tag }}
+      sha: ${{ fromJSON(steps.release-me.outputs.components).main.sha }}
+      draft: ${{ fromJSON(steps.release-me.outputs.components).main.draft }}
+    steps:
+      - name: Mint an app token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.GH_APP_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_RELEASE_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          # release-me reads and publishes the release branch with its own token, so the
+          # checkout keeps no credential in the git configuration.
+          persist-credentials: false
+          # A label event checks out the base branch, never the merge ref.
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Open the release pull request, tag and release
+        id: release-me
+        uses: ostendorf-cloud/release-me/action@31c343f7285a2d2bce3dad54a92ad8e689c20c41 # v0.10.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+
+  assets:
+    needs: release
+    if: github.event_name == 'push' && needs.release.outputs.tag != '' && needs.release.outputs.draft == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      - run: task check:package-test check:release-build
+      - name: Check the release version and sign the checksums
+        run: |
+          test "v$(uv run --locked oc-checks --version)" = "$TAG"
+          cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/oc-checks.tar.gz
+            dist/SHA256SUMS
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.GH_APP_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_RELEASE_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Attach the signed archive to the draft
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$TAG" dist/oc-checks.tar.gz dist/SHA256SUMS dist/SHA256SUMS.sigstore.json --clobber
+
+  publish:
+    needs: [release, assets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.GH_APP_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_RELEASE_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Publish the draft with all three files
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          state=$(gh release view "$TAG" --json isDraft,assets)
+          if jq -e .isDraft <<< "$state"; then
+            jq -e '(["oc-checks.tar.gz","SHA256SUMS","SHA256SUMS.sigstore.json"] - [.assets[] | select(.size > 0) | .name]) == []' <<< "$state"
+            gh release edit "$TAG" --draft=false
+          fi
