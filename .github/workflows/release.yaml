@@ -96,6 +96,7 @@ jobs:
           test "v$(uv run --locked oc-checks --version)" = "$TAG"
           cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        continue-on-error: true
         with:
           subject-path: |
             dist/oc-checks.tar.gz
