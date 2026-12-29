@@ -54,7 +54,7 @@ class Table(unittest.TestCase):
         }
         for british, american in cases.items():
             with self.subTest(british):
-                self.assertEqual(check_spelling.BRITISH[british], american)
+                assert check_spelling.BRITISH[british] == american
 
     def test_inflections(self) -> None:
         cases = {
@@ -78,24 +78,24 @@ class Table(unittest.TestCase):
         }
         for british, american in cases.items():
             with self.subTest(british):
-                self.assertEqual(check_spelling.BRITISH[british], american)
+                assert check_spelling.BRITISH[british] == american
 
     def test_correct_american_forms_are_not_in_the_table(self) -> None:
         words = ("color", "organization", "license", "analyses")
         for word in (*words, "canceled", "cancellation"):
             with self.subTest(word):
-                self.assertNotIn(word, check_spelling.BRITISH)
+                assert word not in check_spelling.BRITISH
 
     def test_no_entry_maps_a_word_to_itself(self) -> None:
         for british, american in check_spelling.BRITISH.items():
-            self.assertNotEqual(british, american)
+            assert british != american
 
 
 class Lines(unittest.TestCase):
     def test_the_case_of_the_word_is_kept(self) -> None:
-        self.assertEqual(suggestions("Colour"), [("Colour", "Color")])
-        self.assertEqual(suggestions("COLOUR"), [("COLOUR", "COLOR")])
-        self.assertEqual(suggestions("colour"), [("colour", "color")])
+        assert suggestions("Colour") == [("Colour", "Color")]
+        assert suggestions("COLOUR") == [("COLOUR", "COLOR")]
+        assert suggestions("colour") == [("colour", "color")]
 
     def test_a_british_form_with_a_prefix_is_found(self) -> None:
         cases = {
@@ -106,7 +106,7 @@ class Lines(unittest.TestCase):
         }
         for british, american in cases.items():
             with self.subTest(british):
-                self.assertEqual(suggestions(british), [(british, american)])
+                assert suggestions(british) == [(british, american)]
 
     def test_the_case_of_a_prefixed_word_is_kept(self) -> None:
         found = suggestions("Unrecognised UNRECOGNISED isUnrecognised")
@@ -115,63 +115,63 @@ class Lines(unittest.TestCase):
             ("UNRECOGNISED", "UNRECOGNIZED"),
             ("Unrecognised", "Unrecognized"),
         ]
-        self.assertEqual(found, expected)
+        assert found == expected
 
     def test_a_prefixed_word_that_is_not_british_has_no_finding(self) -> None:
-        self.assertEqual(suggestions("unrecognized reanalyses reprogrammed"), [])
+        assert suggestions("unrecognized reanalyses reprogrammed") == []
 
     def test_identifiers_are_split(self) -> None:
-        self.assertEqual(suggestions("LicenceSection"), [("Licence", "License")])
-        self.assertEqual(suggestions("getColour()"), [("Colour", "Color")])
-        self.assertEqual(suggestions("licence_file"), [("licence", "license")])
-        self.assertEqual(suggestions("organise-all"), [("organise", "organize")])
-        self.assertEqual(suggestions("LICENCE_KEY"), [("LICENCE", "LICENSE")])
+        assert suggestions("LicenceSection") == [("Licence", "License")]
+        assert suggestions("getColour()") == [("Colour", "Color")]
+        assert suggestions("licence_file") == [("licence", "license")]
+        assert suggestions("organise-all") == [("organise", "organize")]
+        assert suggestions("LICENCE_KEY") == [("LICENCE", "LICENSE")]
 
     def test_a_longer_word_is_not_a_match(self) -> None:
         found = suggestions("colourless greyhound")
-        self.assertEqual(found, [("colourless", "colorless")])
+        assert found == [("colourless", "colorless")]
 
     def test_american_text_has_no_finding(self) -> None:
-        self.assertEqual(suggestions("The color and the license of the team."), [])
+        assert suggestions("The color and the license of the team.") == []
 
     def test_column_is_one_based(self) -> None:
-        self.assertEqual(check_spelling.find_in_line("ab colour")[0][0], 4)
+        assert check_spelling.find_in_line("ab colour")[0][0] == 4
 
     def test_a_marker_with_a_reason_exempts_the_line(self) -> None:
-        self.assertEqual(suggestions("colour: red  # spelling-ok: key of the API"), [])
+        assert suggestions("colour: red  # spelling-ok: key of the API") == []
         marker = "spelling-ok: name of a library"
-        self.assertEqual(suggestions(f"<!-- {marker} --> colour"), [])
-        self.assertEqual(suggestions(f"colour <!-- {marker} -->"), [])
+        assert suggestions(f"<!-- {marker} --> colour") == []
+        assert suggestions(f"colour <!-- {marker} -->") == []
 
     def test_a_marker_exempts_the_whole_line(self) -> None:
-        self.assertEqual(suggestions("colour # spelling-ok: the key is colour"), [])
+        assert suggestions("colour # spelling-ok: the key is colour") == []
 
     def test_a_marker_without_a_reason_does_not_exempt(self) -> None:
-        self.assertEqual(suggestions("colour # spelling-ok:"), [("colour", "color")])
+        assert suggestions("colour # spelling-ok:") == [("colour", "color")]
         problems = check_spelling.scan_text("a.py", "x = 1  # spelling-ok:\n")
-        self.assertEqual(problems, ["a.py:1: spelling-ok needs a reason"])
+        assert problems == ["a.py:1: spelling-ok needs a reason"]
 
 
 class Json(unittest.TestCase):
     def test_the_key_is_not_checked_but_the_value_is(self) -> None:
         text = '{\n  "licence": "The licence",\n  "colour": {\n    "a": "ok"\n  }\n}\n'
         problems = check_spelling.scan_text("en.json", text)
-        self.assertEqual(problems, ['en.json:2:19: "licence" -> "license"'])
+        assert problems == ['en.json:2:19: "licence" -> "license"']
 
     def test_the_key_of_a_translation_call_is_not_checked(self) -> None:
-        self.assertEqual(suggestions("{{ t('licence.title') }}"), [])
-        self.assertEqual(suggestions('$t("licence.title")'), [])
+        assert suggestions("{{ t('licence.title') }}") == []
+        assert suggestions('$t("licence.title")') == []
         found = suggestions("{{ t('licence.title') }} colour")
-        self.assertEqual(found, [("colour", "color")])
+        assert found == [("colour", "color")]
 
     def test_the_function_of_github_actions_is_not_checked(self) -> None:
-        self.assertEqual(suggestions("if: ${{ !cancelled() }}"), [])
+        assert suggestions("if: ${{ !cancelled() }}") == []
         found = suggestions("let cancelled = false")
-        self.assertEqual(found, [("cancelled", "canceled")])
+        assert found == [("cancelled", "canceled")]
 
     def test_other_files_check_the_key(self) -> None:
         problems = check_spelling.scan_text("en.yaml", "licence: x\n")
-        self.assertEqual(problems, ['en.yaml:1:1: "licence" -> "license"'])
+        assert problems == ['en.yaml:1:1: "licence" -> "license"']
 
 
 class Paths(unittest.TestCase):
@@ -179,21 +179,21 @@ class Paths(unittest.TestCase):
         self.enterContext(current.set(Settings(exclude={"spelling": TEST_EXEMPT})))
 
     def test_exempt_paths(self) -> None:
-        self.assertTrue(check_spelling.exempt("docs/de/index.md"))
-        self.assertTrue(check_spelling.exempt("apps/web/i18n/locales/de-DE.json"))
-        self.assertTrue(check_spelling.exempt("rules/dictionary.py"))
-        self.assertFalse(check_spelling.exempt("docs/index.md"))
-        self.assertFalse(check_spelling.exempt("docs/develop/index.md"))
-        self.assertFalse(check_spelling.exempt("apps/web/i18n/locales/en.json"))
+        assert check_spelling.exempt("docs/de/index.md")
+        assert check_spelling.exempt("apps/web/i18n/locales/de-DE.json")
+        assert check_spelling.exempt("rules/dictionary.py")
+        assert not check_spelling.exempt("docs/index.md")
+        assert not check_spelling.exempt("docs/develop/index.md")
+        assert not check_spelling.exempt("apps/web/i18n/locales/en.json")
 
     def test_skipped_files(self) -> None:
-        self.assertFalse(check_spelling.skipped("pnpm-lock.yaml", "x"))
-        self.assertTrue(check_spelling.skipped("a/LICENSE", "x"))
-        self.assertTrue(check_spelling.skipped("a/LICENSE.md", "x"))
-        self.assertFalse(check_spelling.skipped("a/node_modules/b/c.js", "x"))
+        assert not check_spelling.skipped("pnpm-lock.yaml", "x")
+        assert check_spelling.skipped("a/LICENSE", "x")
+        assert check_spelling.skipped("a/LICENSE.md", "x")
+        assert not check_spelling.skipped("a/node_modules/b/c.js", "x")
         header = "// Code generated by x. DO NOT EDIT.\n"
-        self.assertTrue(check_spelling.skipped("a.go", header))
-        self.assertFalse(check_spelling.skipped("a.go", "package a\n"))
+        assert check_spelling.skipped("a.go", header)
+        assert not check_spelling.skipped("a.go", "package a\n")
 
 
 class Run(unittest.TestCase):
@@ -211,29 +211,29 @@ class Run(unittest.TestCase):
 
     def test_clean_repository(self) -> None:
         code, out, _ = self.run_main({"README.md": "The color of the license.\n"})
-        self.assertEqual(code, 0)
-        self.assertIn("1 file(s)", out)
+        assert code == 0
+        assert "1 file(s)" in out
 
     def test_a_finding_reports_file_line_and_suggestion(self) -> None:
         code, _, err = self.run_main({"README.md": "ok\nThe colour.\n"})
-        self.assertEqual(code, 1)
-        self.assertIn('README.md:2:5: "colour" -> "color"', err)
+        assert code == 1
+        assert 'README.md:2:5: "colour" -> "color"' in err
 
     def test_an_exempt_german_page_is_not_read(self) -> None:
         code, _, _ = self.run_main({"docs/de/a.md": "colour\n", "README.md": "fine\n"})
-        self.assertEqual(code, 0)
+        assert code == 0
 
     def test_nothing_to_read_fails(self) -> None:
         code, _, err = self.run_main({"docs/de/a.md": "colour\n"})
-        self.assertEqual(code, 1)
-        self.assertIn("nothing was checked", err)
+        assert code == 1
+        assert "nothing was checked" in err
 
     def test_an_argument_is_a_usage_error(self) -> None:
-        self.assertEqual(check_spelling.main(["--fix"]), 2)
+        assert check_spelling.main(["--fix"]) == 2
 
     def test_the_script_has_no_fix_mode(self) -> None:
         source = (ROOT / "src" / "oc_checks" / "check_spelling.py").read_text(encoding="utf-8")
-        self.assertNotIn("write_text", source)
+        assert "write_text" not in source
 
 
 if __name__ == "__main__":

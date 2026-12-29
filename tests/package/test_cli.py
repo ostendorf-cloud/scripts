@@ -50,7 +50,9 @@ def test_spelling_profile(repo: Path, capsys: pytest.CaptureFixture[str]) -> Non
     assert main(["spelling"]) == 1
     error = capsys.readouterr().err
     assert 'docs2/note:1:8: "Deserialise" -> "Deserialize"' in error
-    assert "docs/note" not in error and "lang/de" not in error and "colour" not in error
+    assert "docs/note" not in error
+    assert "lang/de" not in error
+    assert "colour" not in error
 
 
 def test_formal_key_boundary(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -67,7 +69,8 @@ def test_formal_key_boundary(repo: Path, capsys: pytest.CaptureFixture[str]) -> 
     )
     assert main(["wording"]) == 1
     error = capsys.readouterr().err
-    assert error.count('"Sie"') == 1 and "no emoji" in error
+    assert error.count('"Sie"') == 1
+    assert "no emoji" in error
 
 
 def test_holder_and_swift(repo: Path) -> None:
@@ -81,7 +84,8 @@ def test_holder_and_swift(repo: Path) -> None:
     body = b"// SPDX-License-Identifier: Elastic-2.0\r\n\r\nlet a = 1\r\n"
     original = prefix + b"// Copyright Other\r\n" + body
     swift.write_bytes(original)
-    assert main(["license-headers"]) == 1 and swift.read_bytes() == original
+    assert main(["license-headers"]) == 1
+    assert swift.read_bytes() == original
     swift.write_bytes(prefix + body)
     shell = repo / "page2.sh"
     shell.write_bytes(b"#!/bin/sh\nexit 0\n")
@@ -140,6 +144,7 @@ def test_bad_pages_and_credentials(tmp_path: Path, capsys: pytest.CaptureFixture
         "GITHUB_REPOSITORY": "example/project",
     }
     entry = {"sha": sha, "commit": {"verification": {"verified": True}}}
+    page: object
     for page in [None, {}, [1], [{}], [{"sha": sha, "commit": []}], [entry, entry], [entry] * 101]:
         assert signatures.run(env, Mock(return_value=page)) == 2
     for verdict in [1, "true", None]:

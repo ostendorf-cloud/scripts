@@ -5,6 +5,7 @@ import contextlib
 import io
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 
 from test_license_files import make_repository
@@ -18,40 +19,40 @@ APACHE = "                                 Apache License\n   Version 2.0, Janua
 HEADED = "# SPDX-License-Identifier: Apache-2.0\nx = 1\n"
 
 
-def run(main, *argv: str, root: Path) -> tuple[int, str, str]:
+def run(main: Callable[[list[str], Path], int], *argv: str, root: Path) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = main(list(argv), root=root)
+        code = main(list(argv), root)
     return code, out.getvalue(), err.getvalue()
 
 
 class Headers(unittest.TestCase):
-    def test_every_file_has_the_line(self):
+    def test_every_file_has_the_line(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_repository(root, {"LICENSE": APACHE, "a.py": HEADED})
             code, out, _ = run(check_license_headers.main, root=root)
-            self.assertEqual(code, 0)
-            self.assertIn("1 file(s) carry", out)
+            assert code == 0
+            assert "1 file(s) carry" in out
 
-    def test_a_file_without_the_line_fails_and_is_named(self):
+    def test_a_file_without_the_line_fails_and_is_named(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_repository(root, {"LICENSE": APACHE, "a.py": HEADED, "b/c.go": "package c\n"})
             code, _, err = run(check_license_headers.main, root=root)
-            self.assertEqual(code, 1)
-            self.assertIn("b/c.go:1: no SPDX-License-Identifier", err)
-            self.assertIn("oc-checks license-headers --fix", err)
-            self.assertNotIn("a.py", err)
+            assert code == 1
+            assert "b/c.go:1: no SPDX-License-Identifier" in err
+            assert "oc-checks license-headers --fix" in err
+            assert "a.py" not in err
 
-    def test_the_check_changes_nothing(self):
+    def test_the_check_changes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_repository(root, {"LICENSE": APACHE, "c.go": "package c\n"})
             run(check_license_headers.main, root=root)
-            self.assertEqual((root / "c.go").read_text(encoding="utf-8"), "package c\n")
+            assert (root / "c.go").read_text(encoding="utf-8") == "package c\n"
 
-    def test_fix_adds_the_lines_and_the_check_then_passes(self):
+    def test_fix_adds_the_lines_and_the_check_then_passes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_repository(
@@ -66,67 +67,66 @@ class Headers(unittest.TestCase):
                 },
             )
             code, out, _ = run(check_license_headers.main, "--fix", root=root)
-            self.assertEqual(code, 0)
-            self.assertIn("4 of 5 file(s) got", out)
-            self.assertEqual(
-                (root / "c.go").read_text(encoding="utf-8"),
-                "// SPDX-License-Identifier: Apache-2.0\n\npackage c\n",
-            )
-            self.assertTrue(
+            assert code == 0
+            assert "4 of 5 file(s) got" in out
+            assert (root / "c.go").read_text(
+                encoding="utf-8"
+            ) == "// SPDX-License-Identifier: Apache-2.0\n\npackage c\n"
+            assert (
                 (root / "run.py")
                 .read_text(encoding="utf-8")
                 .startswith("#!/usr/bin/env python3\n# SPDX")
             )
-            self.assertTrue(
+            assert (
                 (root / "Containerfile")
                 .read_text(encoding="utf-8")
                 .startswith("# syntax=docker/dockerfile:1\n# SPDX")
             )
-            self.assertEqual((root / "done.py").read_text(encoding="utf-8"), HEADED)
-            self.assertEqual(run(check_license_headers.main, root=root)[0], 0)
+            assert (root / "done.py").read_text(encoding="utf-8") == HEADED
+            assert run(check_license_headers.main, root=root)[0] == 0
             code, out, _ = run(check_license_headers.main, "--fix", root=root)
-            self.assertIn("0 of 5 file(s) got", out)
+            assert "0 of 5 file(s) got" in out
 
-    def test_fix_uses_the_identifier_of_the_license(self):
+    def test_fix_uses_the_identifier_of_the_license(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_repository(root, {"LICENSE": "Elastic License 2.0\n", "c.go": "package c\n"})
             run(check_license_headers.main, "--fix", root=root)
-            self.assertIn("Elastic-2.0", (root / "c.go").read_text(encoding="utf-8"))
+            assert "Elastic-2.0" in (root / "c.go").read_text(encoding="utf-8")
 
-    def test_an_empty_set_fails(self):
+    def test_an_empty_set_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_repository(root, {"LICENSE": APACHE, "data.json": "{}\n"})
             code, _, err = run(check_license_headers.main, root=root)
-            self.assertEqual(code, 1)
-            self.assertIn("nothing was checked", err)
+            assert code == 1
+            assert "nothing was checked" in err
 
-    def test_a_missing_or_unknown_license_is_a_usage_error(self):
+    def test_a_missing_or_unknown_license_is_a_usage_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_repository(root, {"a.py": HEADED})
-            self.assertEqual(run(check_license_headers.main, root=root)[0], 2)
+            assert run(check_license_headers.main, root=root)[0] == 2
             (root / "LICENSE").write_text("Something else\n", encoding="utf-8")
-            self.assertEqual(run(check_license_headers.main, "--fix", root=root)[0], 2)
+            assert run(check_license_headers.main, "--fix", root=root)[0] == 2
 
-    def test_wrong_arguments(self):
+    def test_wrong_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             code, _, err = run(check_license_headers.main, "--all", root=Path(directory))
-            self.assertEqual(code, 2)
-            self.assertIn("usage", err)
+            assert code == 2
+            assert "usage" in err
 
 
 class Spdx(unittest.TestCase):
-    def test_every_file_names_the_license(self):
+    def test_every_file_names_the_license(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_repository(root, {"LICENSE": APACHE, "a.py": HEADED})
             code, out, _ = run(check_license_spdx.main, root=root)
-            self.assertEqual(code, 0)
-            self.assertIn("Apache-2.0", out)
+            assert code == 0
+            assert "Apache-2.0" in out
 
-    def test_a_file_that_names_another_license_fails(self):
+    def test_a_file_that_names_another_license_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_repository(
@@ -134,30 +134,30 @@ class Spdx(unittest.TestCase):
                 {"LICENSE": APACHE, "a.py": HEADED, "b.py": "# SPDX-License-Identifier: MIT\n"},
             )
             code, _, err = run(check_license_spdx.main, root=root)
-            self.assertEqual(code, 1)
-            self.assertIn("b.py:1: names 'MIT', LICENSE is Apache-2.0", err)
+            assert code == 1
+            assert "b.py:1: names 'MIT', LICENSE is Apache-2.0" in err
 
-    def test_a_file_without_the_line_fails(self):
+    def test_a_file_without_the_line_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_repository(root, {"LICENSE": APACHE, "a.py": "x = 1\n"})
             code, _, err = run(check_license_spdx.main, root=root)
-            self.assertEqual(code, 1)
-            self.assertIn("a.py:1: no SPDX-License-Identifier", err)
+            assert code == 1
+            assert "a.py:1: no SPDX-License-Identifier" in err
 
-    def test_an_empty_set_fails(self):
+    def test_an_empty_set_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_repository(root, {"LICENSE": APACHE})
-            self.assertEqual(run(check_license_spdx.main, root=root)[0], 1)
+            assert run(check_license_spdx.main, root=root)[0] == 1
 
-    def test_an_unknown_license_is_an_error(self):
+    def test_an_unknown_license_is_an_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_repository(root, {"LICENSE": "Something else\n", "a.py": HEADED})
             code, _, err = run(check_license_spdx.main, root=root)
-            self.assertEqual(code, 2)
-            self.assertIn("not recognized", err)
+            assert code == 2
+            assert "not recognized" in err
 
 
 if __name__ == "__main__":

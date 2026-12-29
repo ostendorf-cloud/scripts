@@ -36,14 +36,14 @@ class Range(unittest.TestCase):
         git(root, "branch", "base")
         return root
 
-    def test_a_good_commit_has_no_problem(self):
+    def test_a_good_commit_has_no_problem(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = self.repository(directory)
             commit(root, "feat: add a thing\n\nSigned-off-by: Jane Doe <jane@example.com>")
             for rule in check_commits.RULES.values():
-                self.assertEqual(check_commits.check_range(root, "base", "HEAD", rule), [])
+                assert check_commits.check_range(root, "base", "HEAD", rule) == []
 
-    def test_a_bad_subject_is_named_with_its_hash(self):
+    def test_a_bad_subject_is_named_with_its_hash(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = self.repository(directory)
             commit(root, "add a thing\n\nSigned-off-by: Jane Doe <jane@example.com>")
@@ -53,11 +53,11 @@ class Range(unittest.TestCase):
             signoff = check_commits.check_range(
                 root, "base", "HEAD", check_commits.RULES["signoff"]
             )
-        self.assertEqual(len(subjects), 1)
-        self.assertIn("Conventional Commit", subjects[0])
-        self.assertEqual(signoff, [])
+        assert len(subjects) == 1
+        assert "Conventional Commit" in subjects[0]
+        assert signoff == []
 
-    def test_a_commit_without_a_sign_off_fails_only_the_sign_off_rule(self):
+    def test_a_commit_without_a_sign_off_fails_only_the_sign_off_rule(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = self.repository(directory)
             commit(root, "feat: add a thing")
@@ -67,22 +67,22 @@ class Range(unittest.TestCase):
             subjects = check_commits.check_range(
                 root, "base", "HEAD", check_commits.RULES["subjects"]
             )
-        self.assertEqual(len(signoff), 1)
-        self.assertIn("Signed-off-by", signoff[0])
-        self.assertEqual(subjects, [])
+        assert len(signoff) == 1
+        assert "Signed-off-by" in signoff[0]
+        assert subjects == []
 
-    def test_an_unknown_head_is_a_finding(self):
+    def test_an_unknown_head_is_a_finding(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = self.repository(directory)
             problems = check_commits.check_range(
                 root, "base", "no-such-ref", check_commits.RULES["subjects"]
             )
-        self.assertEqual(len(problems), 1)
-        self.assertIn("cannot read the range", problems[0])
+        assert len(problems) == 1
+        assert "cannot read the range" in problems[0]
 
 
 class FirstCommit(unittest.TestCase):
-    def test_a_missing_base_checks_every_commit_of_the_head(self):
+    def test_a_missing_base_checks_every_commit_of_the_head(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             git(root, "init", "-b", "main")
@@ -90,9 +90,9 @@ class FirstCommit(unittest.TestCase):
                 root, "chore: start the repository\n\nSigned-off-by: Jane Doe <jane@example.com>"
             )
             for rule in check_commits.RULES.values():
-                self.assertEqual(check_commits.check_range(root, None, "HEAD", rule), [])
+                assert check_commits.check_range(root, None, "HEAD", rule) == []
 
-    def test_a_missing_base_still_reports_a_bad_first_commit(self):
+    def test_a_missing_base_still_reports_a_bad_first_commit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             git(root, "init", "-b", "main")
@@ -100,7 +100,7 @@ class FirstCommit(unittest.TestCase):
             problems = check_commits.check_range(
                 root, None, "HEAD", check_commits.RULES["subjects"]
             )
-        self.assertEqual(len(problems), 1)
+        assert len(problems) == 1
 
 
 if __name__ == "__main__":
