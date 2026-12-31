@@ -776,7 +776,9 @@ def test_no_raw_helm_flags(capsys: pytest.CaptureFixture[str]) -> None:
     assert "private-value" not in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("relative", [".", "unittest", "unittest/nested"])
+@pytest.mark.parametrize(
+    "relative", [".", "unittest", "unittest/nested", "UNITTEST", "UNITTEST/nested"]
+)
 def test_default_plugin_alias(repo: Path, monkeypatch: pytest.MonkeyPatch, relative: str) -> None:
     directory = repo / ".tmp/helm-plugins"
     default = directory / relative
@@ -784,6 +786,15 @@ def test_default_plugin_alias(repo: Path, monkeypatch: pytest.MonkeyPatch, relat
     plugin.mkdir(parents=True)
     manifest = plugin / "plugin.yaml"
     manifest.write_bytes(b"user plugin")
+    if relative.startswith("UNITTEST"):
+        stat = Path.stat
+
+        def case_insensitive_stat(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+            if path == directory / "unittest":
+                path = directory / "UNITTEST"
+            return stat(path, follow_symlinks=follow_symlinks)
+
+        monkeypatch.setattr(Path, "stat", case_insensitive_stat)
     home = repo / "data"
     home.mkdir()
     (home / "plugins").symlink_to(default)

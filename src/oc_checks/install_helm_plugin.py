@@ -46,6 +46,22 @@ def target(system: str, machine: str) -> str:
     return key
 
 
+def within(path: Path, directory: Path) -> bool:
+    if path.is_relative_to(directory):
+        return True
+    try:
+        identity = directory.stat()
+    except FileNotFoundError:
+        return False
+    for ancestor in (path, *path.parents):
+        try:
+            if os.path.samestat(identity, ancestor.stat()):
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
 def destination(root: Path) -> Path:
     raw = os.environ.get("HELM_PLUGINS", "")
     path = Path(raw).absolute()
@@ -62,10 +78,7 @@ def destination(root: Path) -> Path:
         or work.parts[0] not in {".tmp", ".task"}
         or ".." in work.parts
         or path.resolve() != path
-        or any(
-            path.is_relative_to(default) or default.is_relative_to(path / NAME)
-            for default in plugin_dirs
-        )
+        or any(within(path, default) or within(default, path / NAME) for default in plugin_dirs)
         or (path.exists() and not path.is_dir())
     ):
         raise ValueError("set HELM_PLUGINS to a dedicated directory under .tmp or .task")
