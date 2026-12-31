@@ -66,6 +66,7 @@ Run `mise exec -- oc-checks` followed by a command below. Use `--help` to list t
 | `license-spdx` | Compare the identifier with the root `LICENSE` for Apache-2.0, Elastic-2.0 or MIT. |
 | `spelling` | Suggest American forms in text and identifiers. |
 | `wording` | Check Markdown, MDX and JSON or YAML locale values below `locales`, `lang` or `i18n`. |
+| `image-run` | Start a local container or Compose project, run your checks and remove the resources. |
 | `lighthouse` | Check local pages against phone and desktop score floors. |
 
 Both range commands take `--base REF` and `--head REF`. They skip merges and default to `origin/main..HEAD`. Without a default base they check all commits reachable from the head. Fetch missing explicit refs and use full history in CI. Git's merge and autosquash messages have subject exceptions.
@@ -81,7 +82,7 @@ Save this executable as `hooks/git/commit-msg` and run `git config core.hooksPat
 exec mise exec -- oc-checks commit-msg "$1"
 ```
 
-Local checks work offline after installation. Only `commit-signatures` on a GitHub `pull_request` needs the network. Give the job read access to contents and pull requests. Pass the workflow token as `GITHUB_TOKEN` to that step. Actions supplies the event name, event path, repository and API URL. The command accepts only `https://api.github.com`. It checks pages of 100 against the event head and count. Split requests above 250 commits. Transient errors get two retries after 2 and 4 seconds. If the head changed, check the newest run.
+Local checks work offline after installation if your fixtures also work offline. The command `commit-signatures` on a GitHub `pull_request` needs the network. Give the job read access to contents and pull requests. Pass the workflow token as `GITHUB_TOKEN` to that step. Actions supplies the event name, event path, repository and API URL. The command accepts only `https://api.github.com`. It checks pages of 100 against the event head and count. Split requests above 250 commits. Transient errors get two retries after 2 and 4 seconds. If the head changed, check the newest run.
 
 ## 🗂️ Affected checks
 
@@ -145,6 +146,43 @@ Git supplies tracked and nonignored new files. The checks skip symlinks, generat
 Spelling skips license texts and uv and Poetry locks. Wording skips license texts, changelogs, codes of conduct and fenced code. Use a comment with `spelling-ok: public API name` or `wording-ok: direct quotation` on the affected line. A marker without a reason fails.
 
 See [Contributing](CONTRIBUTING.md) for source builds and releases and [LICENSE](LICENSE) for Apache-2.0.
+
+## 🐳 Image runs
+
+Upgrade your pin to a release that lists `image-run` in `oc-checks --help` before you add the table. Versions 0.1.0 and 0.2.0 reject the section on every command.
+
+Run `oc-checks image-run --engine docker` or `oc-checks image-run --engine podman` in a trusted checkout. Use a Unix host with a running engine and local images. Choose one of the following tables in `checks.toml`.
+
+For a single container, supply the image and a readiness check.
+
+```toml
+[image-run]
+image = "sample:dev"
+publish = ["127.0.0.1:8080:80"]
+user = "1000"
+env = ["SAMPLE_MODE"]
+ready = "tests/ready"
+verify = "tests/verify"
+```
+
+Docker uses `sample:dev`. Podman uses `localhost/sample:dev`. Both keep an explicit registry. The optional `publish` list binds ports to loopback in host then container order. Both ports must be numbers from 1 through 65535. Omit `user` to keep the image default. Set every variable in the optional `env` list before startup. List names only. Keep values out of the file and command line.
+
+For several services, put their images, ports, service order and one-time jobs in a disposable Compose file.
+
+```toml
+[image-run]
+compose = "tests/compose.yaml"
+ready = "tests/ready"
+verify = "tests/verify"
+```
+
+Use a Compose provider that supports `compose up --detach --no-build --pull never` and `compose down --volumes --remove-orphans` with the selected engine. Keep all resources scoped to the generated project. Avoid fixed container names, shared volumes and external resources. Prepare the exact image references in the file in advance. The command neither builds nor pulls images. Offline runs require local dependencies and services and probes that work offline.
+
+Use paths relative to the checkout root. Keep the files inside the checkout. Only `image-run` starts the trusted executables. They inherit your environment and run at the root without arguments. `IMAGE_RUN_ENGINE` names the engine. `IMAGE_RUN_NAME` holds the unique container or Compose project name. Use these to inspect endpoints or check job exit codes.
+
+The command retries `ready` one second after each nonzero exit. After a zero exit it runs the optional `verify` once. Execution errors and timeouts fail the check. Set `--timeout SECONDS` to a positive integer. The default is 300 seconds per stage, with one deadline for all readiness attempts.
+
+On failure the command requests the last 50 log lines per container. It omits output over 16 KiB. Use fixtures whose logs are safe to print. Cleanup runs even after partial startup. It force removes the named container and its anonymous volumes or takes down the project with its volumes and orphans. It keeps your images. Exit 0 means the checks and cleanup passed. Exit 1 means a run or cleanup failed. Exit 2 means invalid arguments, invalid settings or a missing prerequisite.
 
 ## 🔦 Lighthouse
 
