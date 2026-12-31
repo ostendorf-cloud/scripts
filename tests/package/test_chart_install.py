@@ -203,3 +203,24 @@ def test_unknown_owner(tmp_path: Path) -> None:
     runner = Mock(side_effect=[OSError(), "a" * 64 + "\n" + "b" * 64])
     assert chart.run(chart.Plan(tmp_path, "docker", tmp_path, "example", "demo"), runner) == 1
     assert runner.call_count == 2
+
+
+def test_config_separator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sentinel = tmp_path / "host"
+    sentinel.write_bytes(b"host config")
+    parent = tmp_path / "host:" / "tmp"
+    parent.mkdir(parents=True)
+    monkeypatch.setattr(chart.tempfile, "tempdir", str(parent))
+    engine = Engine()
+    assert (
+        chart.run(
+            chart.Plan(tmp_path, "docker", tmp_path, "example", "demo"),
+            engine,
+            lambda: engine.now,
+            engine.sleep,
+        )
+        == 2
+    )
+    assert not engine.commands
+    assert sentinel.read_bytes() == b"host config"
+    assert not list(parent.iterdir())

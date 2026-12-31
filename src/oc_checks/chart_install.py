@@ -44,6 +44,21 @@ class Plan:
     verify: Path | None = None
 
 
+def valid_image(ref: str) -> bool:
+    name, separator, digest = ref.partition("@")
+    if separator and not re.fullmatch(
+        r"sha256:[a-f0-9]{64}|sha384:[a-f0-9]{96}|sha512:[a-f0-9]{128}", digest
+    ):
+        return False
+    label = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+    registry = rf"{label}(?:\.{label})*(?::[0-9]+)?"
+    component = r"[a-z0-9]+(?:(?:[._]|__|-++)[a-z0-9]+)*"
+    tag = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
+    return (
+        re.fullmatch(rf"(?:{registry}/)?{component}(?:/{component})*(?::{tag})?", name) is not None
+    )
+
+
 def parse(root: Path, args: argparse.Namespace) -> Plan:
     def local(value: str, *, executable: bool = False) -> Path:
         path = Path(value).resolve()
@@ -66,10 +81,7 @@ def parse(root: Path, args: argparse.Namespace) -> Plan:
             raise ValueError("use lowercase DNS labels for release and namespace")
     if not 0 < args.timeout <= 2147483647:
         raise ValueError("timeout must be positive seconds")
-    if any(
-        not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/@-]*", ref) or "://" in ref
-        for ref in args.image
-    ):
+    if any(not valid_image(ref) for ref in args.image):
         raise ValueError("use local image references")
     plan = Plan(
         root,
@@ -318,6 +330,9 @@ def run(
     failed = False
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HELM_KUBE", "KUBERNETES_"))}
     with tempfile.TemporaryDirectory() as tmp:
+        if os.pathsep in tmp:
+            print("Choose a TMPDIR without the path list separator.", file=sys.stderr)
+            return 2
         env.update(
             KUBECONFIG=str(Path(tmp) / "config"),
             CHART_RELEASE=plan.release,

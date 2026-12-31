@@ -731,10 +731,26 @@ def test_chart_paths(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         ["--setup", "Chart.yaml"],
         ["--verify", "../../outside"],
         ["--image", "https://invalid"],
+        ["--image", "app:"],
+        ["--image", "app@@"],
+        ["--image", "app@sha256:abc"],
+        ["--image", "host:port/app"],
+        ["--image", "repo//app"],
     ):
         assert main(args + extra) == 2
     run.assert_not_called()
-    assert main(args) == 1
+    assert (
+        main(
+            [
+                *args,
+                "--image",
+                "registry.example:5000/team/app:Test_1",
+                "--image",
+                "app@sha256:" + "a" * 64,
+            ]
+        )
+        == 1
+    )
     assert run.call_args.args[0].root == repo
     assert run.call_args.args[0].chart == Path.cwd()
 
