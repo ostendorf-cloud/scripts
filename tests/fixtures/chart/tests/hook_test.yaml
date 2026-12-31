@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+suite: Chart test
+templates:
+  - templates/test.yaml
+tests:
+  - it: keeps the test pod for phase inspection
+    asserts:
+      - isKind:
+          of: Pod
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation
+  - it: renders no hook in the negative case
+    set:
+      testEnabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

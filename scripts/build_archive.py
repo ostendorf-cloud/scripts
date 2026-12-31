@@ -56,7 +56,8 @@ def check_selectors(root: Path, wheel: Path, command: Path) -> None:
 
 
 def check_help(command: list[str]) -> None:
-    subprocess.run([*command, "image-run", "--help"], check=True, timeout=60)
+    for name in ("image-run", "chart-install", "install-helm-plugin"):
+        subprocess.run([*command, name, "--help"], check=True, timeout=60)
 
 
 def main() -> int:

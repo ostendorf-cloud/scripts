@@ -15,6 +15,7 @@ tasks:
     desc: Every check, in parallel
     deps:
       - check:actions-lint
+      - check:chart-install
       - check:agents-md
       - check:commit-signatures
       - check:commit-signoff
@@ -32,6 +33,16 @@ tasks:
       - check:package-test
       - check:release-build
       - check:wording
+
+  check:chart-install:
+    desc: Test the fixture chart in privileged k3s containers
+    env:
+      ENGINE: '{{.ENGINE | default "docker"}}'
+      HELM_PLUGINS: "{{.ROOT_DIR}}/.tmp/helm-plugins"
+    cmds:
+      - uv run --locked oc-checks install-helm-plugin
+      - helm unittest tests/fixtures/chart
+      - uv run --locked python tests/fixtures/check.py
 
   check:actions-lint:
     desc: The workflows are valid for actionlint, and their run blocks for shellcheck
