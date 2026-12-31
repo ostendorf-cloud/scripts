@@ -313,3 +313,22 @@ def test_license_exclusion_boundaries(repo: Path, capsys: pytest.CaptureFixture[
     assert main(["license-spdx"]) == 0
     for path in skipped:
         assert (repo / path).read_bytes() == b"<template/>\n"
+
+
+def test_lighthouse_inputs(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (repo / "guide.md").write_text("Welcome", encoding="utf-8")
+    assert main(["lighthouse"]) == 2
+    assert main(["wording"]) == 0
+    floors = "performance=80, accessibility=100, best-practices=90"
+    (repo / "checks.toml").write_text(
+        f"[lighthouse]\nphone={{{floors}}}\ndesktop={{{floors}}}\n"
+        '[lighthouse.pages.docs]\norigin="site"\npath="/"',
+        encoding="utf-8",
+    )
+    assert main(["wording"]) == 0
+    assert main(["lighthouse"]) == 2
+    args = ["lighthouse", "--origin", "site=http://localhost:42519"]
+    assert main([*args, "--origin", args[-1]]) == 2
+    assert main([*args, "--storage-state", "site=unrelated"]) == 2
+    monkeypatch.delenv("CHROME_PATH", raising=False)
+    assert main(args) == 2

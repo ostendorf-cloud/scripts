@@ -12,6 +12,7 @@ from . import (
     check_commits,
     check_license_headers,
     check_license_spdx,
+    check_lighthouse,
     check_spelling,
     check_wording,
     commit_msg,
@@ -32,6 +33,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("license-headers", allow_abbrev=False).add_argument(
         "--fix", action="store_true"
     )
+    lighthouse = commands.add_parser("lighthouse", allow_abbrev=False)
+    lighthouse.add_argument("--origin", metavar="NAME=URL", action="append", default=[])
+    lighthouse.add_argument("--storage-state", metavar="NAME=FILE", action="append", default=[])
     checks = {
         "license-spdx": check_license_spdx.main,
         "spelling": check_spelling.main,
@@ -45,6 +49,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             check_commits.git(Path.cwd(), "rev-parse", "--show-toplevel").removesuffix("\n")
         )
         with settings.current.set(settings.read(root)):
+            if args.command == "lighthouse":
+                return check_lighthouse.run(root, args.origin, args.storage_state)
             if args.command == "commit-msg":
                 return commit_msg.main(["commit-msg", args.file])
             if args.command == "commit-signatures":

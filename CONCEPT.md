@@ -10,12 +10,12 @@ Contributors check a message before Git records it. Maintainers pin a release an
 
 ## What it does
 
-The command reads the caller's Git checkout and its optional `checks.toml`. It checks commit messages and sign-offs, GitHub signature verdicts, license headers, spelling and wording. Only the header fixer changes source files.
+The command reads the caller's Git checkout and its optional `checks.toml`. It checks commit messages and sign-offs, GitHub signature verdicts, license headers, spelling, wording and Lighthouse scores for local pages. Only the header fixer changes source files. Lighthouse saves reports outside the checkout.
 
 ## What it does not do
 
-The command does not select CI jobs, install hooks, sign commits or publish releases for a project. Dictionary matches cannot judge a word in context. License checks recognize the opening lines and selected clauses. They cannot detect every edit to a license.
+The command does not select CI jobs, install hooks, sign commits or publish releases for a project. The caller starts and stops sites and provides isolated test data because each project controls its own fixtures and sign-in. Dictionary matches cannot judge a word in context. License checks recognize the opening lines and selected clauses. They cannot detect every edit to a license.
 
 ## Basics
 
-A Python wheel supplies the code and version metadata for one executable archive. The command needs Python and Git. Local checks need no network after installation. GitHub verifies the commits of a pull request.
+A Python wheel supplies the code and version metadata for one executable archive. The command needs Python and Git. The optional Lighthouse command also uses the caller’s Node, Lighthouse and Chromium. Each page runs in a fresh browser profile for phone and desktop. Local checks need no network after installation. GitHub verifies the commits of a pull request.

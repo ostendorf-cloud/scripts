@@ -1,0 +1,331 @@
+# SPDX-License-Identifier: Apache-2.0
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from oc_checks import check_lighthouse as lh
+from oc_checks import settings
+
+URL = "http://127.0.0.1:47391"
+FLOORS = {"performance": 80, "accessibility": 100, "best-practices": 90, "seo": 100}
+PAGE = {"path": "/", "origin": "site", "final": "/guide/"}
+COOKIE = {
+    "name": "demo",
+    "value": "example",
+    "domain": "127.0.0.1",
+    "path": "/",
+    "httpOnly": True,
+    "secure": False,
+    "sameSite": "Lax",
+    "expires": -1,
+}
+
+
+def config(pages: object, phone: object = FLOORS) -> settings.Lighthouse:
+    return settings.parse_lighthouse({"phone": phone, "desktop": FLOORS, "pages": pages})
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        {},
+        {"../name": PAGE},
+        {"a": PAGE, "A": PAGE},
+        {"a": {}},
+        *[
+            {"a": PAGE | bad}
+            for bad in (
+                {"seo": 1},
+                {"signed_in": "yes"},
+                {"path": "//other"},
+                {"path": "/a/../b"},
+                {"final": "https://other"},
+                {"path": "/%2e%2e/"},
+                {"path": "/a?b"},
+                {"origin": "."},
+                {"unknown": True},
+                {"open": "button"},
+                {"visible": ""},
+            )
+        ],
+    ],
+)
+def test_bad_pages(pages: object) -> None:
+    with pytest.raises(ValueError, match=r"Lighthouse|boolean|selector|visible"):
+        config(pages)
+
+
+@pytest.mark.parametrize("floor", [True, -1, 101, 80.0, "80"])
+def test_bad_floors(floor: object) -> None:
+    with pytest.raises(ValueError, match="floors"):
+        config({"p": PAGE}, FLOORS | {"performance": floor})
+
+
+def test_profiles() -> None:
+    floors = {"performance": 0, "accessibility": 100, "best-practices": 50}
+    assert not config({"p": PAGE}, floors).pages["p"].seo
+    with pytest.raises(ValueError, match="floors"):
+        config({"p": PAGE | {"seo": True}}, floors)
+    with pytest.raises(ValueError, match="floors"):
+        config({"p": PAGE}, {"performance": 0})
+    with pytest.raises(ValueError, match="requires"):
+        settings.parse_lighthouse({"pages": {"p": PAGE}, "phone": floors})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://example.org",
+        "file:///tmp",
+        "http://127.0.0.256",
+        "http://127.00.0.1",
+        "http://user@localhost",
+        "http://localhost:0",
+        "http://[::1]:65536",
+        URL + "/",
+        URL + "?",
+        URL + "#",
+        URL + "@other",
+    ],
+)
+def test_bad_origin(value: str) -> None:
+    with pytest.raises(ValueError, match=r"loopback|Port"):
+        lh.loopback(value)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"cookies": [], "origins": []},
+        {"cookies": [COOKIE], "origins": [{"localStorage": []}]},
+        {"cookies": [COOKIE, COOKIE], "origins": []},
+        *[
+            {"cookies": [COOKIE | bad], "origins": []}
+            for bad in (
+                {"domain": "localhost"},
+                {"expires": 1},
+                {"expires": True},
+                {"name": "a=b"},
+                {"secure": 1},
+                {"sameSite": "None"},
+                {"value": "bad;field"},
+                {"partitionKey": "other"},
+                {"path": "x"},
+            )
+        ],
+    ],
+)
+def test_bad_state(tmp_path: Path, data: object) -> None:
+    path = tmp_path / "state"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="cookie-only"):
+        lh.read_state(path, URL)
+
+
+@pytest.fixture
+def pair(tmp_path: Path) -> lh.Pair:
+    return lh.Pair("docs", "phone", settings.parse_page(PAGE), FLOORS, URL, [], tmp_path)
+
+
+def report(mode: str = "navigation", score: object = 0.8, dom: float = 1) -> dict[str, object]:
+    return {
+        "gatherMode": mode,
+        "finalDisplayedUrl": URL + "/guide/",
+        "requestedUrl": URL + "/",
+        "configSettings": {"formFactor": "mobile", "disableStorageReset": False},
+        "categories": {
+            key: {
+                "id": key,
+                "score": score if key == "performance" else dom,
+                "auditRefs": [{"id": "image-alt"}, {"id": "latency"}, {"id": "request-size"}],
+            }
+            for key in FLOORS
+            if key != "seo"
+        },
+        "audits": {
+            "image-alt": {
+                "id": "image-alt",
+                "score": 0,
+                "details": {
+                    "items": [
+                        {
+                            "node": {
+                                "selector": "main > img[data-name=private]#private",
+                                "snippet": "private",
+                            }
+                        }
+                    ]
+                },
+            },
+            "latency": {"id": "latency", "score": 0.5, "numericValue": 123},
+            "request-size": {
+                "id": "request-size",
+                "score": 0,
+                "details": {"url": "https://private:private@example.org/private.js?private"},
+            },
+        },
+    }
+
+
+def save(directory: Path, data: object, mode: str = "navigation") -> None:
+    (directory / f"{mode}.html").write_text("<html></html>", encoding="utf-8")
+    (directory / f"{mode}.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("score", [None, True, -1, 1.1, float("inf"), float("nan"), 0.799999])
+def test_invalid_or_low_score(
+    pair: lh.Pair, score: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def collect(root: Path, job: lh.Pair) -> bool:
+        save(job.directory, report(score=score))
+        return True
+
+    monkeypatch.setattr(lh, "collect", collect)
+    assert not lh.audit(pair.directory, replace(pair, directory=pair.directory / "pair"))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"runtimeError": {"code": "failure"}},
+        {"requestedUrl": URL + "/other"},
+        {"finalDisplayedUrl": URL + "/guide"},
+        {"finalDisplayedUrl": "http://127.0.0.1:47392/guide/"},
+        {"gatherMode": "snapshot"},
+        {"configSettings": {"formFactor": "desktop", "disableStorageReset": False}},
+        {"configSettings": {"formFactor": "mobile", "disableStorageReset": True}},
+    ],
+)
+def test_wrong_report(pair: lh.Pair, change: dict[str, object]) -> None:
+    save(pair.directory, report() | change)
+    assert not lh.evaluate(pair, "navigation")
+
+
+def test_equality_redirect_and_redaction(pair: lh.Pair, capsys: pytest.CaptureFixture[str]) -> None:
+    save(pair.directory, report())
+    assert lh.evaluate(pair, "navigation")
+    output = capsys.readouterr().out
+    assert "private" not in output
+    assert "image-alt node main > img" in output
+    assert "latency 123" in output
+    assert "request-size https request .js" in output
+    with pytest.raises(KeyError):
+        lh.evaluate(replace(pair, page=replace(pair.page, seo=True)), "navigation")
+
+
+@pytest.mark.parametrize("case", ["missing", "malformed", "incomplete", "low", "hidden", "ok"])
+def test_snapshot(pair: lh.Pair, case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    def collect(root: Path, job: lh.Pair) -> bool:
+        save(job.directory, report())
+        data = report("snapshot", None, 0.99 if case == "low" else 1)
+        if case == "malformed":
+            (job.directory / "snapshot.json").write_text("{", encoding="utf-8")
+            (job.directory / "snapshot.html").write_text("html", encoding="utf-8")
+        elif case != "missing":
+            if case == "incomplete":
+                del data["audits"]
+            save(job.directory, data, "snapshot")
+        return case != "hidden"
+
+    monkeypatch.setattr(lh, "collect", collect)
+    job = replace(
+        pair,
+        page=replace(pair.page, open="button", visible="dialog"),
+        directory=pair.directory / "pair",
+    )
+    assert lh.audit(pair.directory, job) == (case == "ok")
+    assert (job.directory / "navigation.json").exists()
+
+
+def test_timeout_cleanup(pair: lh.Pair, monkeypatch: pytest.MonkeyPatch) -> None:
+    process = Mock(pid=321)
+    process.communicate.side_effect = subprocess.TimeoutExpired("node", lh.TIMEOUT)
+    popen = Mock()
+    popen.return_value.__enter__ = Mock(return_value=process)
+    popen.return_value.__exit__ = Mock(return_value=False)
+    kill = Mock()
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(os, "killpg", kill)
+    with pytest.raises(subprocess.TimeoutExpired):
+        lh.collect(pair.directory, pair)
+    kill.assert_called_once_with(321, signal.SIGKILL)
+    assert popen.call_args.kwargs["start_new_session"]
+    assert not Path(json.loads(process.communicate.call_args.args[0])["storage"]).exists()
+
+
+def test_matrix_and_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pages = {"public": PAGE, "detail": PAGE | {"signed_in": True, "visible": "dialog"}}
+    state = tmp_path / "state"
+    state.write_text(json.dumps({"origins": [], "cookies": [COOKIE]}), encoding="utf-8")
+    monkeypatch.setenv("CHROME_PATH", sys.executable)
+    monkeypatch.setattr(shutil, "which", Mock(return_value="node"))
+    monkeypatch.setattr(subprocess, "run", Mock(return_value=Mock(returncode=0)))
+    monkeypatch.setattr(tempfile, "mkdtemp", Mock(return_value=str(tmp_path)))
+    seen = []
+    gate = threading.Barrier(2, timeout=5)
+
+    def collect(root: Path, job: lh.Pair) -> bool:
+        seen.append((job.name, job.profile))
+        assert job.cookies == ([COOKIE] if job.page.signed_in else [])
+        assert root == tmp_path
+        gate.wait()
+        if job.name == "detail" and job.profile == "desktop":
+            return True
+        data = report()
+        data["configSettings"] = {
+            "formFactor": "desktop" if job.profile == "desktop" else "mobile",
+            "disableStorageReset": job.page.signed_in,
+        }
+        save(job.directory, data)
+        return True
+
+    monkeypatch.setattr(lh, "collect", collect)
+    assert lh.WORKERS == 2
+    with settings.current.set(settings.Settings(lighthouse=config(pages))):
+        assert lh.run(tmp_path, ["site=" + URL], ["site=" + str(state)]) == 1
+    assert sorted(seen) == [(p, f) for p in ("detail", "public") for f in ("desktop", "phone")]
+    assert len(list(tmp_path.glob("*/*/navigation.json"))) == 3
+
+
+def test_unrelated_cookie_path(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    state.write_text(
+        json.dumps({"origins": [], "cookies": [COOKIE | {"path": "/app"}]}), encoding="utf-8"
+    )
+    pages = {"detail": PAGE | {"path": "/apple", "signed_in": True}}
+    with (
+        settings.current.set(settings.Settings(lighthouse=config(pages))),
+        pytest.raises(ValueError, match="matching cookie"),
+    ):
+        lh.run(tmp_path, ["site=" + URL], ["site=" + str(state)])
+    assert lh.cookie_matches("/app", "/app/detail")
+    assert lh.cookie_matches("/app/", "/app/detail")
+
+
+def test_ambiguous_origins(tmp_path: Path) -> None:
+    pages = {"one": PAGE, "two": PAGE | {"origin": "app"}}
+    with (
+        settings.current.set(settings.Settings(lighthouse=config(pages))),
+        pytest.raises(ValueError, match="distinct"),
+    ):
+        lh.run(tmp_path, ["site=http://localhost", "app=http://localhost:80"], [])
+
+
+def test_duplicate_state_fields(tmp_path: Path) -> None:
+    path = tmp_path / "state"
+    path.write_text(
+        '{"origins":[{}],"origins":[],"cookies":[' + json.dumps(COOKIE) + "]}", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="Cannot read"):
+        lh.read_state(path, URL)

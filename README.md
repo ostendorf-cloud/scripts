@@ -65,6 +65,7 @@ Run `mise exec -- oc-checks` followed by a command below. Use `--help` to list t
 | `license-spdx` | Compare the identifier with the root `LICENSE` for Apache-2.0, Elastic-2.0 or MIT. |
 | `spelling` | Suggest American forms in text and identifiers. |
 | `wording` | Check Markdown, MDX and JSON or YAML locale values below `locales`, `lang` or `i18n`. |
+| `lighthouse` | Check local pages against phone and desktop score floors. |
 
 Both range commands take `--base REF` and `--head REF`. They skip merges and default to `origin/main..HEAD`. Without a default base they check all commits reachable from the head. Fetch missing explicit refs and use full history in CI. Git's merge and autosquash messages have subject exceptions.
 
@@ -106,3 +107,67 @@ Git supplies tracked and nonignored new files. The checks skip symlinks, generat
 Spelling skips license texts and uv and Poetry locks. Wording skips license texts, changelogs, codes of conduct and fenced code. Use a comment with `spelling-ok: public API name` or `wording-ok: direct quotation` on the affected line. A marker without a reason fails.
 
 See [Contributing](CONTRIBUTING.md) for source builds and releases and [LICENSE](LICENSE) for Apache-2.0.
+
+## 🔦 Lighthouse
+
+Upgrade the `oc-checks` pin to a release with `lighthouse` before adding the table. Older releases reject unknown sections even for other commands. Check `oc-checks lighthouse --help` first.
+
+Pin Node 26.15.1 in the caller's `mise.toml`. From the Git root, install the tested packages and commit the package lock. Lighthouse 13.9.1 used Puppeteer Core 26.3.0 in this setup. Playwright 1.58.2 supplies Chrome Headless Shell 145.0.7632.6. Install the browser on each runner.
+
+```sh
+mise install
+mise exec -- npm install --save-dev --save-exact lighthouse@13.9.1 playwright@1.58.2
+mise exec -- node_modules/.bin/playwright install chromium --only-shell
+```
+
+Set `CHROME_PATH` to the absolute path of the installed `chrome-headless-shell` executable. The check runs `node` from PATH, resolves Lighthouse from the caller's Git root and uses its Puppeteer client. It downloads nothing.
+
+Add settings like these to `checks.toml`.
+
+```toml
+[lighthouse.phone]
+performance = 80
+accessibility = 100
+best-practices = 90
+seo = 80
+
+[lighthouse.desktop]
+performance = 90
+accessibility = 100
+best-practices = 90
+seo = 80
+
+[lighthouse.pages.docs]
+origin = "site"
+path = "/"
+final = "/guide/"
+seo = true
+
+[lighthouse.pages.detail]
+origin = "app"
+path = "/items/1"
+signed_in = true
+open = "button.details"
+visible = "dialog[open]"
+```
+
+Start the sites with isolated test data. Save the signed-in Playwright storage state in a private file. Pass each origin once. For public pages alone, omit the detail table, its origin and the state argument.
+
+```sh
+mise exec -- oc-checks lighthouse \
+  --origin site=http://127.0.0.1:4100 \
+  --origin app=http://127.0.0.1:4200 \
+  --storage-state app=/tmp/example-state.json
+```
+
+Use distinct HTTP or HTTPS loopback origins with optional ports. Leave off the trailing slash. Give each page a unique name. Page and origin names start with an ASCII letter or digit and allow letters, digits, underscores and hyphens up to 64 characters. Use absolute URL paths with letters, digits, dots, slashes, underscores, hyphens and tildes. Leave out query strings, fragments and dot segments. The displayed URL must match the origin and `final` exactly, including the trailing slash. By default `final` equals `path`.
+
+Both profiles require integer floors from 0 to 100 for performance, accessibility and best practices. Add an SEO floor to both if any page sets `seo = true`. Each score must reach the floor divided by 100 before rounding. Both `seo` and `signed_in` default to false.
+
+One origin can use signed-in state. Supply a Playwright JSON file with nonempty `cookies` for the exact host and an empty `origins` array. Local storage and IndexedDB are unsupported. Signed-in loads block requests to other origins, including other ports. Use a protected page with a visible sign-in indicator to detect expired sessions.
+
+Each page gets a fresh Chromium profile for each Lighthouse preset, mobile for phone and desktop for desktop. Up to two pairs run at once with a 60 second limit per pair. The optional `visible` CSS selector must appear within five seconds on the audited page. With `open`, the check clicks that selector once after navigation, waits for the required `visible` target and takes a separate snapshot. Accessibility, best practices and opted-in SEO apply to both reports. Performance and load metrics come from navigation alone.
+
+The command prints a private temporary directory. Look under `<page>/<profile>/` for `navigation.html` and `navigation.json`, plus `snapshot.html` and `snapshot.json` after a click. Completed reports survive failures. Reports and state can contain private data. Keep them local, exclude them from uploads and delete them after review. Stop the sites when the check finishes.
+
+Exit 0 means every pair passed. Exit 1 means a score, page state, collection or report failed. Exit 2 means invalid usage, settings or missing inputs.

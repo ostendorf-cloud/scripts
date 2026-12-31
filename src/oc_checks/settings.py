@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import fnmatch
+import re
 import tomllib
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ class Settings:
     words: tuple[str, ...] = ()
     formal_keys: dict[str, tuple[str, ...]] = field(default_factory=dict)
     copyright_line: str = ""
+    lighthouse: Lighthouse | None = None
 
 
 DEFAULT = Settings()
@@ -46,6 +48,7 @@ def read(root: Path) -> Settings:
     if not path.exists():
         return Settings()
     data = tomllib.loads(path.read_text(encoding="utf-8"))
+    lighthouse = parse_lighthouse(data.pop("lighthouse")) if "lighthouse" in data else None
     sections = {"license": "copyright", "spelling": "words", "wording": "formal_keys"}
     exclude = {}
     for name, section in data.items():
@@ -75,7 +78,7 @@ def read(root: Path) -> Settings:
         ):
             raise ValueError("use an exact JSON path for wording.formal_keys")
         keys[file] = strings(values, "wording.formal_keys")
-    return Settings(exclude, words, keys, holder)
+    return Settings(exclude, words, keys, holder, lighthouse)
 
 
 def excluded(section: str, path: str) -> bool:
@@ -86,3 +89,85 @@ def excluded(section: str, path: str) -> bool:
         elif path == pattern or path.startswith(pattern.rstrip("/") + "/"):
             return True
     return False
+
+
+@dataclass(frozen=True)
+class Page:
+    origin: str
+    path: str
+    final: str
+    seo: bool
+    signed_in: bool
+    visible: str | None
+    open: str | None
+
+
+@dataclass(frozen=True)
+class Lighthouse:
+    profiles: dict[str, dict[str, int]]
+    pages: dict[str, Page]
+
+
+def safe_name(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", value):
+        raise ValueError("Invalid Lighthouse name")
+    return value
+
+
+def local_path(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not re.fullmatch(r"/[A-Za-z0-9_~./-]*", value)
+        or "//" in value
+        or {".", ".."}.intersection(value.split("/"))
+    ):
+        raise ValueError("Expected a local Lighthouse path")
+    return value
+
+
+def parse_page(data: object) -> Page:
+    if not isinstance(data, dict) or data.keys() - Page.__annotations__.keys():
+        raise ValueError("Unknown Lighthouse page setting")
+    path = local_path(data.get("path"))
+    for flag in ("seo", "signed_in"):
+        if not isinstance(data.get(flag, False), bool):
+            raise ValueError(f"{flag} must be a boolean")
+    for key in ("visible", "open"):
+        if key in data and not valid_text(data[key]):
+            raise ValueError(f"{key} needs a CSS selector")
+    if "open" in data and "visible" not in data:
+        raise ValueError("open requires visible")
+    return Page(
+        safe_name(data.get("origin")),
+        path,
+        local_path(data.get("final", path)),
+        data.get("seo", False),
+        data.get("signed_in", False),
+        data.get("visible"),
+        data.get("open"),
+    )
+
+
+def parse_lighthouse(data: object) -> Lighthouse:
+    if not isinstance(data, dict) or data.keys() != {"phone", "desktop", "pages"}:
+        raise ValueError("Lighthouse requires phone, desktop and pages")
+    entries = data["pages"]
+    if not isinstance(entries, dict) or not entries:
+        raise ValueError("Lighthouse needs at least one page")
+    pages = {safe_name(name): parse_page(entry) for name, entry in entries.items()}
+    if len({name.lower() for name in pages}) != len(pages):
+        raise ValueError("Duplicate Lighthouse page")
+    required = {"performance", "accessibility", "best-practices"}
+    if any(page.seo for page in pages.values()):
+        required.add("seo")
+    profiles = {}
+    for name in ("phone", "desktop"):
+        floors = data[name]
+        if (
+            not isinstance(floors, dict)
+            or not required <= floors.keys() <= required | {"seo"}
+            or any(type(n) is not int or not 0 <= n <= 100 for n in floors.values())
+        ):
+            raise ValueError(f"Invalid or missing {name} Lighthouse floors")
+        profiles[name] = floors
+    return Lighthouse(profiles, pages)
