@@ -613,6 +613,7 @@ def test_compose_cleanup_model_error(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("COMPOSE_PROJECT_NAME", "other")
+    (repo / ".env").write_text("COMPOSE_PROJECT_NAME=dotenv-project", encoding="utf-8")
     compose_provider(
         repo,
         monkeypatch,
@@ -621,6 +622,8 @@ import os, sys
 from pathlib import Path
 if "version" in sys.argv:
     sys.exit()
+key, value = Path(".env").read_text().split("=", 1)
+os.environ.setdefault(key, value)
 name = sys.argv[sys.argv.index("--project-name") + 1]
 if "config" in sys.argv:
     print("{}")
@@ -629,10 +632,7 @@ elif "up" in sys.argv:
 elif "down" in sys.argv:
     Path("cleanup").write_text(name)
     if not Path("fixture.env").exists():
-        fallback = os.getenv("COMPOSE_PROJECT_NAME")
-        if not fallback:
-            sys.exit(1)
-        Path("fallback").write_text(fallback)
+        Path("fallback").write_text(os.environ["COMPOSE_PROJECT_NAME"])
 """,
     )
     (repo / "fixture.env").touch()
@@ -640,10 +640,10 @@ elif "down" in sys.argv:
         f"#!{sys.executable}\nfrom pathlib import Path\nPath('fixture.env').unlink()\n",
         encoding="utf-8",
     )
-    assert main(["image-run", "--engine", "docker"]) == 1
-    assert "cleanup failed" in capsys.readouterr().err
+    assert main(["image-run", "--engine", "docker"]) == 0
+    assert not capsys.readouterr().err
     project = (repo / "started").read_text(encoding="utf-8")
     assert project.startswith("oc-checks-")
     assert (repo / "cleanup").read_text(encoding="utf-8") == project
-    assert not (repo / "fallback").exists()
+    assert (repo / "fallback").read_text(encoding="utf-8") == project
     assert os.environ["COMPOSE_PROJECT_NAME"] == "other"
