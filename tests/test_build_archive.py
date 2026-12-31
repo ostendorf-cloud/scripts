@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import build_archive
@@ -29,3 +30,19 @@ class Archive(unittest.TestCase):
                 (root / "SHA256SUMS").read_text(encoding="utf-8"),
                 f"{hashlib.sha256(asset.read_bytes()).hexdigest()}  {asset.name}\n",
             )
+
+    def test_image_help(self) -> None:
+        with patch("build_archive.subprocess.run") as run:
+            build_archive.check_help(["uvx", "--from", "sample.whl", "oc-checks"])
+            build_archive.check_help(["dist/oc-checks"])
+        self.assertEqual(
+            run.call_args_list,
+            [
+                call(
+                    ["uvx", "--from", "sample.whl", "oc-checks", "image-run", "--help"],
+                    check=True,
+                    timeout=60,
+                ),
+                call(["dist/oc-checks", "image-run", "--help"], check=True, timeout=60),
+            ],
+        )

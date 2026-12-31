@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 import http.client
 import json
+import os
+import signal
 import subprocess
+import sys
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -332,3 +336,314 @@ def test_lighthouse_inputs(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert main([*args, "--storage-state", "site=unrelated"]) == 2
     monkeypatch.delenv("CHROME_PATH", raising=False)
     assert main(args) == 2
+
+
+@pytest.mark.parametrize(
+    ("args", "status"),
+    [
+        (["--help"], 0),
+        ([], 2),
+        (["--eng", "docker"], 2),
+        (["--engine", "other"], 2),
+        (["--engine", "docker", "--time", "1"], 2),
+    ],
+)
+def test_image_arguments(args: list[str], status: int) -> None:
+    with pytest.raises(SystemExit) as result:
+        main(["image-run", *args])
+    assert result.value.code == status
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "",
+        "ready='probe'",
+        "image=true",
+        "image=''",
+        "image='--help'",
+        "image='" + "a" * 64 + ".host/app:dev'",
+        "image='bad..host/app:dev'",
+        "image='bad-.host:5000/app:dev'",
+        "image='[abc]/app:dev'",
+        "image='app'\ncompose='file'",
+        "compose='file'\nenv=[]",
+        "compose='../file'",
+        "image='app'\nverify='/outside'",
+        "image='app'\nuser=''",
+        "image='app'\nunknown=true",
+        "image='app'\nenv=['VALUE=x']",
+        "image='app'\nenv=['MISSING_FIXTURE_ENV']",
+        "image='app'\npublish=['0.0.0.0:80:80']",
+        "image='app'\npublish=['127.0.0.1:0:1']",
+        "image='app'\npublish=['127.0.0.1:1:65536']",
+        "image='app'\nverify='escape'",
+    ],
+)
+def test_image_invalid(repo: Path, section: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    execute = Mock()
+    monkeypatch.setattr("oc_checks.image_run.execute", execute)
+    monkeypatch.setattr("oc_checks.image_run.shutil.which", lambda _: "engine")
+    monkeypatch.delenv("MISSING_FIXTURE_ENV", raising=False)
+    (repo / "probe").touch(mode=0o700)
+    (repo / "escape").symlink_to(Path(__file__).resolve())
+    (repo / "checks.toml").write_text("[image-run]\nready='probe'\n" + section, encoding="utf-8")
+    assert main(["image-run", "--engine", "docker"]) == 2
+    execute.assert_not_called()
+
+
+def test_image_root_and_names(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    execute = Mock(return_value=0)
+    monkeypatch.setattr("oc_checks.image_run.execute", execute)
+    args = ["image-run", "--engine", "docker"]
+    (repo / "checks.toml").write_text("[image-run]\nimage='app'", encoding="utf-8")
+    assert main(args) == 2
+    (repo / "checks.toml").unlink()
+    assert main(args) == 2
+    (repo / "checks.toml").write_text(
+        "[image-run]\nready='probe'\nimage='app'\nenv=['VALUE']", encoding="utf-8"
+    )
+    monkeypatch.setenv("VALUE", "private-value")
+    assert main(["spelling"]) == 0
+    assert main(args) == 2
+    (repo / "probe").touch(mode=0o600)
+    assert main(args) == 2
+    (repo / "probe").chmod(0o700)
+    monkeypatch.setattr("oc_checks.image_run.shutil.which", lambda _: None)
+    assert main(args) == 2
+    monkeypatch.setattr("oc_checks.image_run.shutil.which", lambda _: "engine")
+    assert main([*args, "--timeout", "0"]) == 2
+    execute.assert_not_called()
+    names = set()
+    for _ in range(2):
+        assert main(args) == 0
+        start, probe, cleanup = execute.call_args_list[-3:]
+        assert start.args[2] == 300
+        assert probe.args[:2] == (repo, [str(repo / "probe")])
+        env = probe.args[3]
+        assert env["IMAGE_RUN_ENGINE"] == "docker"
+        name = env["IMAGE_RUN_NAME"]
+        names.add(name)
+        assert name in start.args[1]
+        assert name in cleanup.args[1]
+        assert start.args[1][-3:] == ["--env", "VALUE", "app"]
+    assert len(names) == 2
+    execute.side_effect = [1, 0, 0]
+    assert main(args) == 1
+
+
+def test_image_compose_prerequisites(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    execute = Mock(return_value=1)
+    monkeypatch.setattr("oc_checks.image_run.execute", execute)
+    monkeypatch.setattr("oc_checks.image_run.shutil.which", lambda _: "engine")
+    (repo / "checks.toml").write_text(
+        "[image-run]\nready='probe'\ncompose='stack.yaml'", encoding="utf-8"
+    )
+    (repo / "probe").touch(mode=0o700)
+    args = ["image-run", "--engine", "podman"]
+    assert main(args) == 2
+    execute.assert_not_called()
+    (repo / "stack.yaml").touch()
+    assert main(args) == 2
+    execute.assert_called_once()
+    assert execute.call_args.args[1] == ["podman", "compose", "version"]
+
+
+def compose_provider(repo: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    monkeypatch.setenv("PATH", str(repo), prepend=os.pathsep)
+    (repo / "checks.toml").write_text(
+        "[image-run]\nready='probe'\ncompose='stack.yaml'", encoding="utf-8"
+    )
+    (repo / "probe").touch(mode=0o700)
+    (repo / "stack.yaml").touch()
+    engine = repo / "docker"
+    engine.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+    engine.chmod(0o700)
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_compose_logs(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: int
+) -> None:
+    compose_provider(
+        repo,
+        monkeypatch,
+        f"""
+import sys
+from pathlib import Path
+if "config" in sys.argv:
+    import json
+    name = sys.argv[sys.argv.index("--project-name") + 1]
+    print(json.dumps(dict(volumes=dict(store=dict(name=name + "_store")))))
+    sys.exit()
+if "version" in sys.argv:
+    sys.exit()
+assert sys.argv[sys.argv.index("--file") + 1] == "-"
+model = sys.stdin.buffer.read()
+if "up" in sys.argv:
+    Path("saved").write_bytes(model)
+    Path("stack.yaml").write_text("changed")
+    sys.exit(1)
+if model != Path("saved").read_bytes():
+    sys.exit(2)
+if "logs" in sys.argv:
+    print("provider diagnostic", file=sys.stderr)
+    print("fixture output")
+    sys.exit({status})
+if "down" in sys.argv:
+    Path("removed").touch()
+""",
+    )
+    assert main(["image-run", "--engine", "docker"]) == 1
+    err = capsys.readouterr().err
+    assert "startup failed" in err
+    assert "provider diagnostic" not in err
+    assert ("fixture output" in err) == (status == 0)
+    assert ("logs failed" in err) == (status != 0)
+    assert (repo / "removed").exists()
+
+
+def test_compose_version_termination(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    compose_provider(
+        repo,
+        monkeypatch,
+        """
+import os, signal, sys, time
+from pathlib import Path
+if sys.argv[1:] == ["compose", "version"]:
+    Path("pid").write_text(str(os.getpid()))
+    os.kill(os.getppid(), signal.SIGTERM)
+    time.sleep(30)
+else:
+    Path("started").touch()
+""",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from oc_checks.cli import main; raise SystemExit(main())",
+            "image-run",
+            "--engine",
+            "docker",
+        ],
+        check=False,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=10,
+    )
+    pid = int((repo / "pid").read_text(encoding="utf-8"))
+    try:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    assert result.returncode == 2
+    assert "Compose version check interrupted" in result.stderr
+    assert not (repo / "started").exists()
+
+
+@pytest.mark.parametrize("volume", [{"name": "shared"}, {}, {"name": "${SHARED}"}])
+def test_unscoped_volume_stops_before_startup(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, volume: dict[str, str]
+) -> None:
+    compose_provider(
+        repo,
+        monkeypatch,
+        f"""
+import sys
+from pathlib import Path
+if sys.argv[-3:] == ["config", "--format", "json"]:
+    print({json.dumps({"volumes": {"store": volume}})!r})
+    Path("checked").touch()
+elif "version" not in sys.argv:
+    Path("unexpected").touch()
+""",
+    )
+    assert main(["image-run", "--engine", "docker"]) == 2
+    assert (repo / "checked").exists()
+    assert not (repo / "unexpected").exists()
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [("27.5.1", 2), ("28.0.0-beta.1", 2), ("unknown", 2), ("28.0.0", 1), ("29.1.0", 1)],
+)
+def test_publish_checks_daemon_and_suppresses_forwarded_logs(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    version: str,
+    expected: int,
+) -> None:
+    compose_provider(
+        repo,
+        monkeypatch,
+        """
+import os, sys
+from pathlib import Path
+if sys.argv[1:] == ["version", "--format", "{{.Server.Version}}"]:
+    print(os.environ["DAEMON"])
+else:
+    Path(sys.argv[1]).touch()
+    if sys.argv[1] == "run":
+        sys.exit(1)
+    if sys.argv[1] == "logs":
+        print(os.environ["VALUE"])
+""",
+    )
+    monkeypatch.setenv("DAEMON", version)
+    monkeypatch.setenv("PREFIX", "first")
+    monkeypatch.setenv("VALUE", "first-private")
+    (repo / "checks.toml").write_text(
+        "[image-run]\nready='probe'\nimage='app'\npublish=['127.0.0.1:8080:80']\n"
+        "env=['PREFIX','VALUE']",
+        encoding="utf-8",
+    )
+    assert main(["image-run", "--engine", "docker"]) == expected
+    for action in ("run", "logs", "rm"):
+        assert (repo / action).exists() == (expected == 1)
+    err = capsys.readouterr().err
+    assert "private" not in err
+    assert ("Docker Engine 28" in err) == (expected == 2)
+
+
+def test_compose_cleanup_model_error(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "other")
+    (repo / ".env").write_text("COMPOSE_PROJECT_NAME=dotenv-project", encoding="utf-8")
+    compose_provider(
+        repo,
+        monkeypatch,
+        """
+import os, sys
+from pathlib import Path
+if "version" in sys.argv:
+    sys.exit()
+key, value = Path(".env").read_text().split("=", 1)
+os.environ.setdefault(key, value)
+name = sys.argv[sys.argv.index("--project-name") + 1]
+if "config" in sys.argv:
+    print("{}")
+elif "up" in sys.argv:
+    Path("started").write_text(name)
+elif "down" in sys.argv:
+    Path("cleanup").write_text(name)
+    if not Path("fixture.env").exists():
+        Path("fallback").write_text(os.environ["COMPOSE_PROJECT_NAME"])
+""",
+    )
+    (repo / "fixture.env").touch()
+    (repo / "probe").write_text(
+        f"#!{sys.executable}\nfrom pathlib import Path\nPath('fixture.env').unlink()\n",
+        encoding="utf-8",
+    )
+    assert main(["image-run", "--engine", "docker"]) == 0
+    assert not capsys.readouterr().err
+    project = (repo / "started").read_text(encoding="utf-8")
+    assert project.startswith("oc-checks-")
+    assert (repo / "cleanup").read_text(encoding="utf-8") == project
+    assert (repo / "fallback").read_text(encoding="utf-8") == project
+    assert os.environ["COMPOSE_PROJECT_NAME"] == "other"

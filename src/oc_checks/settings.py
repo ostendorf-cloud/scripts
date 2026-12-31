@@ -4,6 +4,7 @@ import re
 import tomllib
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from ipaddress import IPv6Address
 from pathlib import Path, PureWindowsPath
 
 
@@ -14,6 +15,7 @@ class Settings:
     formal_keys: dict[str, tuple[str, ...]] = field(default_factory=dict)
     copyright_line: str = ""
     lighthouse: Lighthouse | None = None
+    image_run: ImageRun | None = None
 
 
 DEFAULT = Settings()
@@ -49,6 +51,7 @@ def read(root: Path) -> Settings:
         return Settings()
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     lighthouse = parse_lighthouse(data.pop("lighthouse")) if "lighthouse" in data else None
+    image_run = parse_image_run(data.pop("image-run")) if "image-run" in data else None
     sections = {"license": "copyright", "spelling": "words", "wording": "formal_keys"}
     exclude = {}
     for name, section in data.items():
@@ -78,7 +81,7 @@ def read(root: Path) -> Settings:
         ):
             raise ValueError("use an exact JSON path for wording.formal_keys")
         keys[file] = strings(values, "wording.formal_keys")
-    return Settings(exclude, words, keys, holder, lighthouse)
+    return Settings(exclude, words, keys, holder, lighthouse, image_run)
 
 
 def excluded(section: str, path: str) -> bool:
@@ -171,3 +174,85 @@ def parse_lighthouse(data: object) -> Lighthouse:
             raise ValueError(f"Invalid or missing {name} Lighthouse floors")
         profiles[name] = floors
     return Lighthouse(profiles, pages)
+
+
+@dataclass(frozen=True)
+class ImageRun:
+    ready: str
+    verify: str | None = None
+    compose: str | None = None
+    image: str | None = None
+    publish: tuple[str, ...] = ()
+    user: str | None = None
+    env: tuple[str, ...] = ()
+
+
+def image_path(value: object) -> str:
+    if not isinstance(value, str) or value.startswith("-") or value.endswith("/"):
+        raise ValueError("Expected a relative file path in image-run")
+    validate(value)
+    return value
+
+
+def has_registry(image: str) -> bool:
+    host, slash, _ = image.partition("/")
+    return bool(slash) and (
+        "." in host or ":" in host or host == "localhost" or host.lower() != host
+    )
+
+
+def valid_image(image: str) -> bool:
+    if has_registry(image):
+        host, _, image = image.partition("/")
+        label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+        match = re.fullmatch(
+            rf"(?:{label}(?:\.{label})*|\[(?P<ipv6>[0-9a-fA-F:]+)\])(?::[0-9]+)?", host
+        )
+        if not match:
+            return False
+        if address := match["ipv6"]:
+            try:
+                IPv6Address(address)
+            except ValueError:
+                return False
+    return (
+        re.fullmatch(
+            r"[a-z0-9]+(?:(?:[._/]|__|-+)[a-z0-9]+)*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?"
+            r"(?:@sha256:[0-9a-f]{64})?",
+            image,
+        )
+        is not None
+    )
+
+
+def parse_image_run(data: object) -> ImageRun:
+    if not isinstance(data, dict) or ("image" in data) == ("compose" in data):
+        raise ValueError("Choose exactly one image or compose file in image-run")
+    keys = {"ready", "verify"}
+    keys.update({"compose"} if "compose" in data else {"image", "publish", "user", "env"})
+    if data.keys() - keys:
+        raise ValueError("Unexpected image-run setting")
+    ready = image_path(data.get("ready"))
+    verify = image_path(data["verify"]) if "verify" in data else None
+    if "compose" in data:
+        return ImageRun(ready, verify, compose=image_path(data["compose"]))
+    image = data["image"]
+    if not isinstance(image, str) or not valid_image(image):
+        raise ValueError("Expected a local image reference in image-run")
+    user = data.get("user")
+    if "user" in data and (
+        not isinstance(user, str)
+        or not valid_text(user)
+        or user.strip() != user
+        or user.startswith("-")
+    ):
+        raise ValueError("Invalid image-run user")
+    env = strings(data.get("env", []), "image-run.env")
+    if any(not re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", name) for name in env):
+        raise ValueError("Expected environment variable names in image-run.env")
+    publish = strings(data.get("publish", []), "image-run.publish")
+    for binding in publish:
+        match = re.fullmatch(r"127\.0\.0\.1:([0-9]{1,5}):([0-9]{1,5})", binding)
+        if not match or not all(1 <= int(port) <= 65535 for port in match.groups()):
+            raise ValueError("Expected 127.0.0.1:HOST:CONTAINER with ports from 1 to 65535")
+    return ImageRun(ready, verify, image=image, publish=publish, user=user, env=env)

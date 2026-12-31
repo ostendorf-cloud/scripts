@@ -55,6 +55,10 @@ def check_selectors(root: Path, wheel: Path, command: Path) -> None:
             sys.exit(f"{tool[0]} returned unexpected affected checks: {result.stdout!r}")
 
 
+def check_help(command: list[str]) -> None:
+    subprocess.run([*command, "image-run", "--help"], check=True, timeout=60)
+
+
 def main() -> int:
     version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"][
         "version"
@@ -63,6 +67,7 @@ def main() -> int:
         root = Path(directory)
         subprocess.run(["uv", "build", "--out-dir", directory], check=True)
         (wheel,) = root.glob("*.whl")
+        check_help(["uvx", "--from", str(wheel), "oc-checks"])
         subprocess.run(["uvx", "--from", str(wheel), "oc-checks", "--version"], check=True)
         subprocess.run(["uvx", "--from", str(wheel), "oc-checks", "license-spdx"], check=True)
         asset = archive(wheel, Path("dist"))
@@ -70,6 +75,7 @@ def main() -> int:
             bundle.extractall(root, filter="data")
         command = root / "oc-checks"
         check_selectors(root, wheel, command)
+        check_help([str(command)])
         result = subprocess.run([command, "--version"], capture_output=True, text=True, check=True)
         if (
             result.stdout.strip() != version
