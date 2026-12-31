@@ -28,6 +28,12 @@ Run `task check:package-lint` for Ruff, `task check:package-types` for strict my
 
 Use `task check:release-build` to check the lock, build the wheel and source distribution, start the wheel through uvx and test the executable archive in `dist/`. For a local wheel installation, run `uv build` then `uv tool install dist/*.whl` with one wheel in that directory.
 
+## Chart checks
+
+Run `task check:chart-install` with Docker or set `ENGINE=podman`. The task uses `.tmp/helm-plugins` for the unit tests. It needs a disposable host with privileged container access. The fixture generates a sample value, reads it back through a pod and requires a fresh successful test pod before and after upgrade. A second run removes the hook on upgrade and must fail verification. Both runs check that the container, volumes and private configuration are gone.
+
+To refresh helm-unittest, verify the upstream release and compare the SHA-256 of each Linux and macOS archive for amd64 and arm64 with the upstream checksums. Inspect the manifest and executable names. Update `VERSION` and all four entries in `DIGESTS` together in `src/oc_checks/install_helm_plugin.py`. Run `task check:package-test` and `task check:chart-install` with a fresh work directory, then repeat setup offline. Keep the k3s tag and digest together in `K3S_IMAGE` so the custom manager in `renovate.json` can update both.
+
 ## Release
 
 Squash merges supply the changelog entries. The owner reviews the version and merges the release pull request that release-me opens on main. Before 1.0, a breaking change raises the minor version. Leave 1.0 to an explicit owner decision.

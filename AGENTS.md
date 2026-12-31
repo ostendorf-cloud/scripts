@@ -4,7 +4,7 @@ The skills apply and are not repeated here.
 
 Ask the user by the skill `ask-user`: through the question tool, not as text at the end of a message. A run without a person returns the question and does not guess.
 
-The oc-checks package checks commits, source headers and text. `CONCEPT.md` says what it does and what it leaves out.
+The oc-checks package checks commits, source headers, text and chart installs. `CONCEPT.md` says what it does and what it leaves out.
 
 ## Commands
 
@@ -12,10 +12,12 @@ The oc-checks package checks commits, source headers and text. `CONCEPT.md` says
 - `task check`: every check, in parallel. `task --list` names them, one `check:<name>` each.
 - `task fmt`: format the Python code.
 - `task gitignore:sync`: render the managed region of the `.gitignore` again.
+- `task check:chart-install`: run the unit tests and both privileged fixture scenarios.
 
 ## Rules
 
 - `.claude/settings.json` enables two plugins: `ostendorf-cloud-skills` holds the general rules, `skills-ostendorf-cloud` the rules that need the owner's own tools and files.
+- Keep the chart fixture in `tests/fixtures/` and engine-free command tests in `tests/package/`.
 - Keep consumer paths in checks.toml. The command in src/oc_checks reads the caller’s checkout.
 - Run package tests with task check:package-test. Test the wheel and archive with task check:release-build.
 - Every script is Python, standard library only, with a test in `tests/`.
