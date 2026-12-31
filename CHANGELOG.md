@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.3.0](https://github.com/ostendorf-cloud/scripts/compare/v0.2.0...v0.3.0) (2026-12-31)
+
+### Features
+
+- configure Lighthouse workers and per-page performance floors ([#11](https://github.com/ostendorf-cloud/scripts/pull/11))
+- share local image and Compose run checks ([#8](https://github.com/ostendorf-cloud/scripts/pull/8))
+- share the affected checks selector ([#6](https://github.com/ostendorf-cloud/scripts/pull/6))
+
 ## [v0.2.0](https://github.com/ostendorf-cloud/scripts/compare/v0.1.0...v0.2.0) (2026-12-31)
 
 ### Features

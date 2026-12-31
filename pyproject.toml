@@ -1,6 +1,6 @@
 [project]
 name = "oc-checks"
-version = "0.2.0"
+version = "0.3.0"
 description = "Check Git commits, license headers, spelling and wording"
 readme = "README.md"
 license = "Apache-2.0"
