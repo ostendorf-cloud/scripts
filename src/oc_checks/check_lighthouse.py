@@ -19,7 +19,73 @@ from . import settings
 WORKERS = 2
 TIMEOUT = 60
 
-ADAPTER = r"""
+AUDIT = r"""
+async function audit(tab) {
+  let blocked = false;
+  if (page.signed_in) {
+    await tab.setBypassServiceWorker(true);
+    await tab.setRequestInterception(true);
+    tab.on('request', request => {
+      const url = new URL(request.url());
+      if (url.origin === origin || ['data:', 'about:', 'blob:'].includes(url.protocol)) {
+        return request.continue();
+      }
+      if (request.isNavigationRequest()) blocked = true;
+      return request.abort();
+    });
+    const context = tab.browserContext();
+    await context.setCookie(...cookies);
+    if ((await context.cookies()).length !== cookies.length) throw Error();
+    if (!(await tab.cookies(origin + page.path)).length) throw Error();
+  }
+
+  const options = {
+    // The zero-weight BFCache diagnostic navigates away and may reload the audited page.
+    flags: {
+      disableStorageReset: page.signed_in, output: ['html', 'json'], skipAudits: ['bf-cache'],
+    },
+    config: profile === 'desktop' ? desktopConfig : undefined,
+  };
+  let documents = 0;
+  tab.on('framenavigated', frame => {
+    // Lighthouse prepares about:blank before the first committed document.
+    if (frame === tab.mainFrame() && (documents || frame.url() !== 'about:blank')) documents++;
+  });
+  function verify() {
+    if (documents !== 1 || blocked || tab.url() !== origin + page.final) throw Error();
+  }
+  function save(mode, result) {
+    const base = dir + '/' + mode;
+    writeFileSync(base + '.html', result.report[0]);
+    writeFileSync(base + '.json', result.report[1]);
+    verify();
+    if (result.lhr.finalDisplayedUrl !== tab.url() || result.lhr.runtimeError) throw Error();
+  }
+  save('navigation', await navigation(tab, origin + page.path, options));
+  const visible = selector => {
+    const element = document.querySelector(selector);
+    if (!element?.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const wait = selector => tab.waitForFunction(visible, {timeout: 5000}, selector);
+  if (page.open) {
+    await wait(page.open);
+    verify();
+    await tab.click(page.open);
+  }
+  if (page.visible) {
+    await wait(page.visible);
+    verify();
+    if (page.open) save('snapshot', await snapshot(tab, options));
+    if (!await tab.evaluate(visible, page.visible)) throw Error();
+  }
+  verify();
+}
+"""
+
+ADAPTER = (
+    r"""
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {writeFileSync, readFileSync} from 'node:fs';
@@ -46,62 +112,9 @@ if (page.signed_in) {
             '--proxy-bypass-list=<-loopback>;' + target);
 }
 
-async function audit(tab) {
-  let blocked = false;
-  if (page.signed_in) {
-    await tab.setBypassServiceWorker(true);
-    await tab.setRequestInterception(true);
-    tab.on('request', request => {
-      const url = new URL(request.url());
-      if (url.origin === origin || ['data:', 'about:', 'blob:'].includes(url.protocol)) {
-        return request.continue();
-      }
-      if (request.isNavigationRequest()) blocked = true;
-      return request.abort();
-    });
-    const context = tab.browserContext();
-    await context.setCookie(...cookies);
-    if ((await context.cookies()).length !== cookies.length) throw Error();
-    if (!(await tab.cookies(origin + page.path)).length) throw Error();
-  }
-
-  const options = {
-    flags: {disableStorageReset: page.signed_in, output: ['html', 'json']},
-    config: profile === 'desktop' ? desktopConfig : undefined,
-  };
-  let changed = false;
-  function verify() {
-    if (changed || blocked || tab.url() !== origin + page.final) throw Error();
-  }
-  function save(mode, result) {
-    const base = dir + '/' + mode;
-    writeFileSync(base + '.html', result.report[0]);
-    writeFileSync(base + '.json', result.report[1]);
-    verify();
-    if (result.lhr.finalDisplayedUrl !== tab.url() || result.lhr.runtimeError) throw Error();
-  }
-  save('navigation', await navigation(tab, origin + page.path, options));
-  tab.on('framenavigated', frame => {
-    if (frame === tab.mainFrame()) changed = true;
-  });
-  const wait = selector => tab.waitForSelector(selector, {visible: true, timeout: 5000});
-  if (page.open) {
-    await wait(page.open);
-    verify();
-    await tab.click(page.open);
-  }
-  if (page.visible) {
-    await wait(page.visible);
-    verify();
-    if (page.open) save('snapshot', await snapshot(tab, options));
-    const visible = await tab.$eval(page.visible, element => element.checkVisibility({
-      checkOpacity: true, checkVisibilityCSS: true,
-    }));
-    if (!visible) throw Error();
-  }
-  verify();
-}
-
+"""
+    + AUDIT
+    + r"""
 // A detached browser would escape Python's process group on timeout.
 const chrome = spawn(process.env.CHROME_PATH, args, {stdio: ['ignore', 'ignore', 'pipe']});
 try {
@@ -124,6 +137,7 @@ try {
   }
 }
 """
+)
 
 
 def mappings(items: list[str], names: set[str]) -> dict[str, str]:

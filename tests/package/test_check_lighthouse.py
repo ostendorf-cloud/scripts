@@ -359,3 +359,54 @@ def test_cookie_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for call in inspect_pair.call_args_list:
         job = call.args[1]
         assert job.cookies == [COOKIE | {"path": "/" + job.name}]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Adapter test needs Node")
+def test_audited_document_and_visibility() -> None:
+    script = r"""
+import assert from 'node:assert/strict';
+const origin = 'http://localhost';
+const page = {path:'/start', final:'/end', open:'button', visible:'dialog'};
+const profile = 'phone', dir = '.';
+const frame = {url: () => origin + page.final};
+let navigate, reload, transparent, revealed, snapshots;
+const writeFileSync = () => {};
+const result = {report:['',''], lhr:{finalDisplayedUrl:frame.url()}};
+async function navigation(tab, url, options) {
+  assert.ok(options.flags.skipAudits.includes('bf-cache'));
+  navigate({url: () => 'about:blank'});
+  navigate(frame);
+  if (reload) navigate(frame);
+  return result;
+}
+async function snapshot() {
+  snapshots++;
+  assert.ok(revealed);
+  return result;
+}
+globalThis.document = {querySelector: selector => ({
+  checkVisibility: options => selector === 'button' || !options.checkOpacity || revealed,
+  getBoundingClientRect: () => ({width:10, height:10}),
+})};
+const tab = {
+  on(event, handler) {if (event === 'framenavigated') navigate = handler},
+  mainFrame: () => frame, url: frame.url, click() {},
+  waitForFunction(predicate, options, selector) {
+    assert.equal(options.timeout, 5000);
+    if (!predicate(selector)) revealed = !transparent;
+    if (!predicate(selector)) throw Error('hidden');
+  },
+  evaluate: (fn, selector) => fn(selector),
+};
+for (const mode of ['reload', 'transparent', 'delayed', 'fade']) {
+  reload = mode === 'reload';
+  transparent = mode === 'transparent';
+  revealed = reload;
+  snapshots = 0;
+  if (mode === 'fade') page.open = null;
+  if (reload || transparent) await assert.rejects(audit(tab));
+  else await audit(tab);
+  assert.equal(snapshots, mode === 'delayed' ? 1 : 0);
+}
+"""
+    subprocess.run(["node", "--input-type=module", "-e", lh.AUDIT + script], check=True, timeout=10)
