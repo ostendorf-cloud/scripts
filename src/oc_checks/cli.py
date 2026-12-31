@@ -19,6 +19,7 @@ from . import (
     check_wording,
     commit_msg,
     image_run,
+    install_helm_plugin,
     settings,
 )
 
@@ -77,6 +78,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     for name in checks:
         commands.add_parser(name)
+    commands.add_parser("install-helm-plugin", help="Install pinned helm-unittest in HELM_PLUGINS")
     args = parser.parse_args(argv)
     try:
         root = Path(
@@ -89,6 +91,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return image_run.run(root, args.engine, args.timeout)
             if args.command == "lighthouse":
                 return check_lighthouse.run(root, args.origin, args.storage_state)
+            if args.command == "install-helm-plugin":
+                return install_helm_plugin.run(root)
             if args.command == "commit-msg":
                 return commit_msg.main(["commit-msg", args.file])
             if args.command == "commit-signatures":
