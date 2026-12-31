@@ -56,8 +56,7 @@ def check_selectors(root: Path, wheel: Path, command: Path) -> None:
 
 
 def check_help(command: list[str]) -> None:
-    for name in ("image-run", "chart-install", "install-helm-plugin"):
-        subprocess.run([*command, name, "--help"], check=True, timeout=60)
+    subprocess.run([*command, "image-run", "--help"], check=True, timeout=60)
 
 
 def main() -> int:
@@ -77,6 +76,9 @@ def main() -> int:
         command = root / "oc-checks"
         check_selectors(root, wheel, command)
         check_help([str(command)])
+        for launcher in (["uvx", "--from", str(wheel), "oc-checks"], [str(command)]):
+            for name in ("chart-install", "install-helm-plugin"):
+                subprocess.run([*launcher, name, "--help"], check=True, capture_output=True)
         result = subprocess.run([command, "--version"], capture_output=True, text=True, check=True)
         if (
             result.stdout.strip() != version
