@@ -4,6 +4,7 @@ import re
 import tomllib
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from ipaddress import IPv6Address
 from pathlib import Path, PureWindowsPath
 
 
@@ -193,6 +194,37 @@ def image_path(value: object) -> str:
     return value
 
 
+def has_registry(image: str) -> bool:
+    host, slash, _ = image.partition("/")
+    return bool(slash) and (
+        "." in host or ":" in host or host == "localhost" or host.lower() != host
+    )
+
+
+def valid_image(image: str) -> bool:
+    if has_registry(image):
+        host, _, image = image.partition("/")
+        label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+        match = re.fullmatch(
+            rf"(?:{label}(?:\.{label})*|\[(?P<ipv6>[0-9a-fA-F:]+)\])(?::[0-9]+)?", host
+        )
+        if not match:
+            return False
+        if address := match["ipv6"]:
+            try:
+                IPv6Address(address)
+            except ValueError:
+                return False
+    return (
+        re.fullmatch(
+            r"[a-z0-9]+(?:(?:[._/]|__|-+)[a-z0-9]+)*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?"
+            r"(?:@sha256:[0-9a-f]{64})?",
+            image,
+        )
+        is not None
+    )
+
+
 def parse_image_run(data: object) -> ImageRun:
     if not isinstance(data, dict) or ("image" in data) == ("compose" in data):
         raise ValueError("Choose exactly one image or compose file in image-run")
@@ -205,16 +237,7 @@ def parse_image_run(data: object) -> ImageRun:
     if "compose" in data:
         return ImageRun(ready, verify, compose=image_path(data["compose"]))
     image = data["image"]
-    if (
-        not isinstance(image, str)
-        or not re.fullmatch(
-            r"(?:[a-zA-Z0-9.-]+(?::[0-9]+)?/|\[[0-9a-fA-F:]+\](?::[0-9]+)?/)?"
-            r"[a-z0-9]+(?:(?:[._/]|__|-+)[a-z0-9]+)*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?"
-            r"(?:@sha256:[0-9a-f]{64})?",
-            image,
-        )
-        or image.startswith(("-", "."))
-    ):
+    if not isinstance(image, str) or not valid_image(image):
         raise ValueError("Expected a local image reference in image-run")
     user = data.get("user")
     if "user" in data and (

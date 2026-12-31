@@ -19,10 +19,7 @@ type Runner = Callable[[list[str], float], int]
 
 
 def reference(engine: str, image: str) -> str:
-    host, slash, _ = image.partition("/")
-    if engine == "podman" and not (
-        slash and ("." in host or ":" in host or host == "localhost" or host.lower() != host)
-    ):
+    if engine == "podman" and not settings.has_registry(image):
         return "localhost/" + image
     return image
 
@@ -66,12 +63,12 @@ def execute(
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE if logs is not None else subprocess.DEVNULL,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.DEVNULL,
         start_new_session=True,
     ) as child:
         try:
+            raw = bytearray()
             if logs is not None and child.stdout is not None:
-                raw = bytearray()
                 while True:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:
@@ -83,19 +80,23 @@ def execute(
                     if len(raw) > 16384:
                         print("image-run: logs exceed 16 KiB", file=sys.stderr)
                         return 1
-                for key in logs:
-                    if env[key]:
-                        raw = raw.replace(os.fsencode(env[key]), b"[redacted]")
-                print(raw.decode(errors="replace"), file=sys.stderr)
             while not canceled():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError
                 try:
-                    return child.wait(timeout=min(remaining, 0.25))
+                    status = child.wait(timeout=min(remaining, 0.25))
+                    break
                 except subprocess.TimeoutExpired:
                     continue
-            raise KeyboardInterrupt
+            else:
+                raise KeyboardInterrupt
+            if status == 0 and logs is not None:
+                for key in logs:
+                    if env[key]:
+                        raw = raw.replace(os.fsencode(env[key]), b"[redacted]")
+                print(raw.decode(errors="replace"), file=sys.stderr)
+            return status
         finally:
             with suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGKILL)
@@ -215,18 +216,18 @@ def run(root: Path, engine: str, timeout: int) -> int:
     def probe(args: list[str], limit: float) -> int:
         return execute(root, args, limit, probe_env, canceled=lambda: interrupted)
 
-    if config.compose:
-        try:
-            missing = runner([engine, "compose", "version"], timeout)
-        except ERRORS as error:
-            report("Compose version check", error)
-            return 2
-        if missing:
-            raise ValueError(f"Install a Compose provider for {engine}")
     with ExitStack() as stack:
         if current_thread() is main_thread():
             for sig in (signal.SIGTERM, signal.SIGINT):
                 previous = signal.signal(sig, interrupt)
                 stack.callback(signal.signal, sig, previous)
+        if config.compose:
+            try:
+                missing = runner([engine, "compose", "version"], timeout)
+            except ERRORS as error:
+                report("Compose version check", error)
+                return 2
+            if missing:
+                raise ValueError(f"Install a Compose provider for {engine}")
         result = lifecycle(config, root, engine, name, timeout, runner, probe)
     return 1 if interrupted else result

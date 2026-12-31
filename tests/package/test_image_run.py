@@ -40,7 +40,13 @@ def test_commands(engine: str, ref: str) -> None:
         [engine, "logs", "--tail", "50", "test"],
         [engine, "rm", "--force", "--volumes", "test"],
     )
-    for image in ("localhost/app:v1", "test.invalid/app:v1", "host:123/app:v1"):
+    for image in (
+        "localhost/app:v1",
+        "test.invalid/app:v1",
+        "host:123/app:v1",
+        "[::1]:5000/app:v1",
+    ):
+        assert settings.parse_image_run({"image": image, "ready": "probe"}).image == image
         assert run.reference(engine, image) == image
     base = [engine, "compose", "--file", "stack.yaml", "--project-name", "test"]
     assert run.commands(ImageRun("ready", compose="stack.yaml"), engine, "test") == (

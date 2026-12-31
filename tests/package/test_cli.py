@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 import http.client
 import json
+import os
+import signal
 import subprocess
+import sys
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -358,6 +362,10 @@ def test_image_arguments(args: list[str], status: int) -> None:
         "image=true",
         "image=''",
         "image='--help'",
+        "image='" + "a" * 64 + ".host/app:dev'",
+        "image='bad..host/app:dev'",
+        "image='bad-.host:5000/app:dev'",
+        "image='[abc]/app:dev'",
         "image='app'\ncompose='file'",
         "compose='file'\nenv=[]",
         "compose='../file'",
@@ -439,3 +447,85 @@ def test_image_compose_prerequisites(repo: Path, monkeypatch: pytest.MonkeyPatch
     assert main(args) == 2
     execute.assert_called_once()
     assert execute.call_args.args[1] == ["podman", "compose", "version"]
+
+
+def compose_provider(repo: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    monkeypatch.setenv("PATH", str(repo), prepend=os.pathsep)
+    (repo / "checks.toml").write_text(
+        "[image-run]\nready='probe'\ncompose='stack.yaml'", encoding="utf-8"
+    )
+    (repo / "probe").touch(mode=0o700)
+    (repo / "stack.yaml").touch()
+    engine = repo / "docker"
+    engine.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+    engine.chmod(0o700)
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_compose_logs(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: int
+) -> None:
+    compose_provider(
+        repo,
+        monkeypatch,
+        f"""
+import sys
+from pathlib import Path
+if "up" in sys.argv:
+    sys.exit(1)
+if "logs" in sys.argv:
+    print("provider diagnostic", file=sys.stderr)
+    print("fixture output")
+    sys.exit({status})
+if "down" in sys.argv:
+    Path("removed").touch()
+""",
+    )
+    assert main(["image-run", "--engine", "docker"]) == 1
+    err = capsys.readouterr().err
+    assert "startup failed" in err
+    assert "provider diagnostic" not in err
+    assert ("fixture output" in err) == (status == 0)
+    assert ("logs failed" in err) == (status != 0)
+    assert (repo / "removed").exists()
+
+
+def test_compose_version_termination(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    compose_provider(
+        repo,
+        monkeypatch,
+        """
+import os, signal, sys, time
+from pathlib import Path
+if sys.argv[1:] == ["compose", "version"]:
+    Path("pid").write_text(str(os.getpid()))
+    os.kill(os.getppid(), signal.SIGTERM)
+    time.sleep(30)
+else:
+    Path("started").touch()
+""",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from oc_checks.cli import main; raise SystemExit(main())",
+            "image-run",
+            "--engine",
+            "docker",
+        ],
+        check=False,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=10,
+    )
+    pid = int((repo / "pid").read_text(encoding="utf-8"))
+    try:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    assert result.returncode == 2
+    assert "Compose version check interrupted" in result.stderr
+    assert not (repo / "started").exists()
