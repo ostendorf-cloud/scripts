@@ -697,3 +697,43 @@ elif "down" in sys.argv:
     assert (repo / "cleanup").read_text(encoding="utf-8") == project
     assert (repo / "fallback").read_text(encoding="utf-8") == project
     assert os.environ["COMPOSE_PROJECT_NAME"] == "other"
+
+
+@pytest.mark.parametrize("command", ["chart-install", "install-helm-plugin"])
+def test_chart_help(command: str) -> None:
+    with pytest.raises(SystemExit) as result:
+        main([command, "--help"])
+    assert result.value.code == 0
+
+
+def test_chart_paths(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from oc_checks import chart_install
+
+    run = Mock(return_value=1)
+    monkeypatch.setattr(chart_install, "command", run)
+    monkeypatch.setattr(chart_install.shutil, "which", lambda _: "tool")
+    args = [
+        "chart-install",
+        "--engine",
+        "docker",
+        "--release",
+        "demo",
+        "--namespace",
+        "demo",
+        "--chart",
+        ".",
+    ]
+    assert main(args) == 2
+    Path("Chart.yaml").touch()
+    for extra in (
+        ["--timeout", "0"],
+        ["--values", "missing"],
+        ["--setup", "Chart.yaml"],
+        ["--verify", "../../outside"],
+        ["--image", "https://invalid"],
+    ):
+        assert main(args + extra) == 2
+    run.assert_not_called()
+    assert main(args) == 1
+    assert run.call_args.args[0].root == repo
+    assert run.call_args.args[0].chart == Path.cwd()

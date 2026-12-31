@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: Apache-2.0
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from oc_checks import chart_install as chart
+
+
+class Engine:
+    def __init__(self, fail: str = "") -> None:
+        self.commands: list[list[str]] = []
+        self.fail = fail
+        self.now = 0.0
+        self.ready = 0
+        self.timeout = 300
+
+    def sleep(self, delay: float) -> None:
+        self.now += delay
+
+    def __call__(self, args: list[str], root: Path, env: dict[str, str], timeout: float) -> str:
+        self.commands.append(args)
+        assert 0 < timeout <= self.timeout
+        assert env["CHART_RELEASE"] == "example"
+        assert env["CHART_NAMESPACE"] == "demo"
+        assert "HELM_KUBEAPISERVER" not in env
+        self.config = Path(env["KUBECONFIG"])
+        if self.fail in args:
+            raise OSError("private")
+        if "run" in args:
+            self.name = args[args.index("--name") + 1]
+            assert args == chart.start(args[0], self.name)
+        if "port" in args:
+            return "127.0.0.1:4141"
+        if "cat" in args:
+            return "server: https://127.0.0.1:6443"
+        if "ps" in args:
+            assert args[-1] == f"label={chart.LABEL}={self.commands[0][4]}"
+            return "a" * 64
+        if args[0] in ("kubectl", "helm") or len(args) == 1:
+            assert self.config.read_text() == "server: https://127.0.0.1:4141\n"
+            assert self.config.stat().st_mode & 0o077 == 0
+        if "--raw=/readyz" in args:
+            self.ready += 1
+            if self.fail == "interrupt":
+                raise KeyboardInterrupt
+            if self.ready == 1 or self.fail == "expiry":
+                raise TimeoutError
+            return "ok"
+        if "nodes" in args:
+            return "True"
+        if args[1:2] == ["-n"]:
+            raise OSError("private diagnostics")
+        return ""
+
+
+@pytest.mark.parametrize(
+    ("engine", "ref", "platform"),
+    [("docker", "app:local", ["--platform", "linux/amd64"]), ("podman", "localhost/app:local", [])],
+)
+def test_import_and_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: str, ref: str, platform: list[str]
+) -> None:
+    monkeypatch.setenv("KUBECONFIG", "host")
+    monkeypatch.setenv("HELM_KUBEAPISERVER", "host")
+    monkeypatch.setattr(chart.platform, "machine", lambda: "x86_64")
+    fake = Engine()
+    plan = chart.Plan(
+        tmp_path,
+        engine,
+        tmp_path,
+        "example",
+        "demo",
+        images=("app:local",),
+        values=(Path("base"), Path("override")),
+        jobs=True,
+        rollback=True,
+        setup=Path("setup"),
+        verify=Path("verify"),
+    )
+    assert chart.run(plan, fake, lambda: fake.now, fake.sleep) == 0
+    assert fake.ready == 2
+    assert "127.0.0.1::6443" in fake.commands[0]
+    assert "--privileged" in fake.commands[0]
+    path = str(fake.config.parent / "0.tar")
+    assert fake.commands[6:] == [
+        [engine, "save", "--output", path, *platform, ref],
+        [engine, "cp", path, f"{fake.name}:/tmp/0.tar"],
+        [
+            engine,
+            "exec",
+            fake.name,
+            "ctr",
+            "--namespace",
+            "k8s.io",
+            "images",
+            "import",
+            "/tmp/0.tar",  # noqa: S108 - path in disposable container.
+        ],
+        ["setup"],
+        [
+            "helm",
+            "install",
+            "example",
+            str(tmp_path),
+            "--namespace",
+            "demo",
+            "--create-namespace",
+            "--wait",
+            "--timeout",
+            "300s",
+            "--wait-for-jobs",
+            "--rollback-on-failure",
+            "--values",
+            "base",
+            "--values",
+            "override",
+        ],
+        ["verify"],
+        [engine, "ps", "-aq", "--no-trunc", "--filter", f"label={chart.LABEL}={fake.name}"],
+        [engine, "rm", "-fv", "a" * 64],
+    ]
+    assert os.environ["KUBECONFIG"] == "host"
+    assert not fake.config.parent.exists()
+    assert (
+        chart.save(engine, "localhost/app:local", Path(path), "arm64")[-1] == "localhost/app:local"
+    )
+
+
+@pytest.mark.parametrize(
+    "failure", ["run", "import", "setup", "install", "verify", "rm", "expiry", "interrupt"]
+)
+def test_failed_stage(tmp_path: Path, failure: str, capsys: pytest.CaptureFixture[str]) -> None:
+    fake = Engine(failure)
+    fake.timeout = 3
+    plan = chart.Plan(
+        tmp_path,
+        "docker",
+        tmp_path,
+        "example",
+        "demo",
+        timeout=3,
+        images=("a",),
+        setup=Path("setup"),
+        verify=Path("verify"),
+    )
+    assert chart.run(plan, fake, lambda: fake.now, fake.sleep) == 1
+    assert fake.commands[-1] == ["docker", "rm", "-fv", "a" * 64]
+    if failure not in {"verify", "rm"}:
+        assert ["verify"] not in fake.commands
+    assert not fake.config.exists()
+    error = capsys.readouterr().err
+    assert "private" not in error
+    if failure == "expiry":
+        assert fake.now == 3
+        assert "API readiness timed out" in error
+    if failure == "install":
+        assert "Helm install failed" in error
+
+
+def test_concurrent_layouts(tmp_path: Path) -> None:
+    def layout(timeout: int) -> Engine:
+        fake = Engine()
+        plan = chart.Plan(
+            tmp_path,
+            "docker",
+            tmp_path,
+            "example",
+            "demo",
+            timeout=timeout,
+            rollback=timeout == 300,
+        )
+        assert chart.run(plan, fake, lambda: fake.now, fake.sleep) == 0
+        assert fake.commands[-3] == [
+            "helm",
+            "install",
+            "example",
+            str(tmp_path),
+            "--namespace",
+            "demo",
+            "--create-namespace",
+            "--wait",
+            "--timeout",
+            f"{timeout}s",
+            *(["--rollback-on-failure"] if timeout == 300 else []),
+        ]
+        return fake
+
+    with ThreadPoolExecutor(3) as pool:
+        runs = list(pool.map(layout, [300, 180, 180]))
+    assert len({r.name for r in runs}) == len({r.config for r in runs}) == 3
+
+
+def test_child_timeout(tmp_path: Path) -> None:
+    with pytest.raises(TimeoutError):
+        chart.execute([sys.executable, "-c", "import time; time.sleep(20)"], tmp_path, {}, 0.1)
+
+
+def test_unknown_owner(tmp_path: Path) -> None:
+    runner = Mock(side_effect=[OSError(), "a" * 64 + "\n" + "b" * 64])
+    assert chart.run(chart.Plan(tmp_path, "docker", tmp_path, "example", "demo"), runner) == 1
+    assert runner.call_count == 2
