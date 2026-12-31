@@ -306,19 +306,34 @@ class Cluster:
         self.call("container cleanup", [engine, "rm", "-fv", ids[0]])
 
 
-def interrupt(signum: int, frame: FrameType | None) -> None:
-    raise KeyboardInterrupt
+@dataclass
+class Interrupts:
+    cleaning: bool = False
+    pending: bool = False
+
+    def handle(self, signum: int, frame: FrameType | None) -> None:
+        if not self.cleaning:
+            raise KeyboardInterrupt
+        self.pending = True
 
 
 def command(plan: Plan) -> int:
-    previous = signal.signal(signal.SIGTERM, interrupt)
+    interrupts = Interrupts()
+    previous = {
+        sig: signal.signal(sig, interrupts.handle) for sig in (signal.SIGINT, signal.SIGTERM)
+    }
     try:
-        return run(plan)
+        status = run(plan, interrupts=interrupts)
     except OSError, KeyboardInterrupt:
         print("Chart check interrupted or temporary directory unavailable.", file=sys.stderr)
         return 1
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    if interrupts.pending:
+        print("Chart check interrupted during cleanup.", file=sys.stderr)
+        return 1
+    return status
 
 
 def run(
@@ -326,6 +341,7 @@ def run(
     runner: Runner = execute,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    interrupts: Interrupts | None = None,
 ) -> int:
     failed = False
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HELM_KUBE", "KUBERNETES_"))}
@@ -349,6 +365,8 @@ def run(
             )
             cluster.diagnostics()
         finally:
+            if interrupts is not None:
+                interrupts.cleaning = True
             try:
                 cluster.cleanup()
             except StageError as error:

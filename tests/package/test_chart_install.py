@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 import os
+import signal
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock
@@ -206,8 +208,8 @@ def test_unknown_owner(tmp_path: Path) -> None:
 
 
 def test_config_separator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sentinel = tmp_path / "host"
-    sentinel.write_bytes(b"host config")
+    host_config = tmp_path / "host"
+    host_config.write_bytes(b"host config")
     parent = tmp_path / "host:" / "tmp"
     parent.mkdir(parents=True)
     monkeypatch.setattr(chart.tempfile, "tempdir", str(parent))
@@ -222,5 +224,49 @@ def test_config_separator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         == 2
     )
     assert not engine.commands
-    assert sentinel.read_bytes() == b"host config"
+    assert host_config.read_bytes() == b"host config"
     assert not list(parent.iterdir())
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_interrupt_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signum: int) -> None:
+    fake = Engine()
+    original = chart.run
+    plan = chart.Plan(tmp_path, "docker", tmp_path, "example", "demo")
+
+    def lookup(args: list[str], root: Path, env: dict[str, str], timeout: float) -> str:
+        result = fake(args, root, env, timeout)
+        if "ps" in args:
+            signal.raise_signal(signum)
+        return result
+
+    def simulate(plan: chart.Plan, interrupts: chart.Interrupts) -> int:
+        return original(plan, lookup, lambda: fake.now, fake.sleep, interrupts)
+
+    monkeypatch.setattr(chart, "run", simulate)
+    assert chart.command(plan) == 1
+    assert fake.commands[-1] == ["docker", "rm", "-fv", "a" * 64]
+    assert not fake.config.parent.exists()
+
+
+def test_hook_background_child(tmp_path: Path) -> None:
+    import fcntl
+
+    hook = """
+import fcntl, subprocess, sys
+with open("child.lock", "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    child = [sys.executable, "-c", "import time; time.sleep(20)"]
+    subprocess.Popen(child, pass_fds=(lock.fileno(),))
+"""
+    chart.execute([sys.executable, "-c", hook], tmp_path, {}, 5)
+    deadline = time.monotonic() + 3
+    with (tmp_path / "child.lock").open() as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    pytest.fail("background child still holds the lock")
+                time.sleep(0.01)
