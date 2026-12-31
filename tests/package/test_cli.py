@@ -607,3 +607,43 @@ else:
     err = capsys.readouterr().err
     assert "private" not in err
     assert ("Docker Engine 28" in err) == (expected == 2)
+
+
+def test_compose_cleanup_model_error(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "other")
+    compose_provider(
+        repo,
+        monkeypatch,
+        """
+import os, sys
+from pathlib import Path
+if "version" in sys.argv:
+    sys.exit()
+name = sys.argv[sys.argv.index("--project-name") + 1]
+if "config" in sys.argv:
+    print("{}")
+elif "up" in sys.argv:
+    Path("started").write_text(name)
+elif "down" in sys.argv:
+    Path("cleanup").write_text(name)
+    if not Path("fixture.env").exists():
+        fallback = os.getenv("COMPOSE_PROJECT_NAME")
+        if not fallback:
+            sys.exit(1)
+        Path("fallback").write_text(fallback)
+""",
+    )
+    (repo / "fixture.env").touch()
+    (repo / "probe").write_text(
+        f"#!{sys.executable}\nfrom pathlib import Path\nPath('fixture.env').unlink()\n",
+        encoding="utf-8",
+    )
+    assert main(["image-run", "--engine", "docker"]) == 1
+    assert "cleanup failed" in capsys.readouterr().err
+    project = (repo / "started").read_text(encoding="utf-8")
+    assert project.startswith("oc-checks-")
+    assert (repo / "cleanup").read_text(encoding="utf-8") == project
+    assert not (repo / "fallback").exists()
+    assert os.environ["COMPOSE_PROJECT_NAME"] == "other"

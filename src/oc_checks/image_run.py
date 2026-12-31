@@ -225,6 +225,8 @@ def run(root: Path, engine: str, timeout: int) -> int:
         raise ValueError(f"Install {engine} before image-run")
     name = "oc-checks-" + uuid.uuid4().hex
     probe_env = dict(env, IMAGE_RUN_ENGINE=engine, IMAGE_RUN_NAME=name)
+    if config.compose:
+        env.pop("COMPOSE_PROJECT_NAME", None)
 
     interrupted = False
 
