@@ -737,3 +737,24 @@ def test_chart_paths(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert main(args) == 1
     assert run.call_args.args[0].root == repo
     assert run.call_args.args[0].chart == Path.cwd()
+
+
+def test_no_raw_helm_flags(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as result:
+        main(
+            [
+                "chart-install",
+                "--chart",
+                ".",
+                "--engine",
+                "docker",
+                "--release",
+                "demo",
+                "--namespace",
+                "demo",
+                "--set",
+                "private-value",
+            ]
+        )
+    assert result.value.code == 2
+    assert "private-value" not in capsys.readouterr().err

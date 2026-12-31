@@ -7,6 +7,7 @@ import sys
 from collections.abc import Sequence
 from importlib.metadata import version
 from pathlib import Path
+from typing import Never
 
 from . import (
     affected_checks,
@@ -46,8 +47,16 @@ def select_checks(root: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+class ChartParser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        super().error("Invalid chart or plugin arguments. See the command's --help.")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="oc-checks")
+    args_in = sys.argv[1:] if argv is None else argv
+    chart_command = bool(args_in and args_in[0] in {"chart-install", "install-helm-plugin"})
+    parser_type = ChartParser if chart_command else argparse.ArgumentParser
+    parser = parser_type(prog="oc-checks")
     parser.add_argument("--version", action="version", version=version("oc-checks"))
     commands = parser.add_subparsers(dest="command", required=True)
     selector = commands.add_parser("affected-checks", allow_abbrev=False)
@@ -79,7 +88,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     for name in checks:
         commands.add_parser(name)
-    commands.add_parser("install-helm-plugin", help="Install pinned helm-unittest in HELM_PLUGINS")
+    commands.add_parser(
+        "install-helm-plugin",
+        help="Install pinned helm-unittest in HELM_PLUGINS",
+        description="Set HELM_PLUGINS to a directory under .tmp or .task in this checkout.",
+    )
     chart = commands.add_parser(
         "chart-install",
         allow_abbrev=False,

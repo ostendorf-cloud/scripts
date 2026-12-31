@@ -126,3 +126,12 @@ def test_destination(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("HELM_PLUGINS", str(path))
         with pytest.raises(ValueError, match="HELM_PLUGINS"):
             plugin.destination(tmp_path)
+
+
+def test_no_retry_for_certificate_failure() -> None:
+    import ssl
+
+    get = Mock(side_effect=urllib.error.URLError(ssl.SSLCertVerificationError()))
+    with pytest.raises(plugin.InstallationError, match="certificate"):
+        plugin.download(KEY, get, Mock())
+    get.assert_called_once()

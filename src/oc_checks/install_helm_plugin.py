@@ -7,6 +7,7 @@ import os
 import platform
 import re
 import shutil
+import ssl
 import sys
 import tarfile
 import tempfile
@@ -89,7 +90,14 @@ def download(key: str, get: Callable[[str], bytes], sleep: Callable[[float], Non
             error.close()
             if error.code not in {408, 429, 500, 502, 503, 504}:
                 raise InstallationError(f"download returned HTTP {error.code}") from None
-        except urllib.error.URLError, ConnectionError, TimeoutError, http.client.IncompleteRead:
+        except urllib.error.URLError as error:
+            if isinstance(error.reason, ssl.SSLError):
+                raise InstallationError(
+                    "check the TLS certificate for the release download"
+                ) from None
+            if not isinstance(error.reason, OSError):
+                raise InstallationError("cannot open the release URL") from None
+        except ConnectionError, TimeoutError, http.client.IncompleteRead:
             pass
         else:
             if hashlib.sha256(data).hexdigest() != DIGESTS[key]:
