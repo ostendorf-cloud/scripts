@@ -471,8 +471,21 @@ def test_compose_logs(
         f"""
 import sys
 from pathlib import Path
+if "config" in sys.argv:
+    import json
+    name = sys.argv[sys.argv.index("--project-name") + 1]
+    print(json.dumps(dict(volumes=dict(store=dict(name=name + "_store")))))
+    sys.exit()
+if "version" in sys.argv:
+    sys.exit()
+assert sys.argv[sys.argv.index("--file") + 1] == "-"
+model = sys.stdin.buffer.read()
 if "up" in sys.argv:
+    Path("saved").write_bytes(model)
+    Path("stack.yaml").write_text("changed")
     sys.exit(1)
+if model != Path("saved").read_bytes():
+    sys.exit(2)
 if "logs" in sys.argv:
     print("provider diagnostic", file=sys.stderr)
     print("fixture output")
@@ -529,3 +542,68 @@ else:
     assert result.returncode == 2
     assert "Compose version check interrupted" in result.stderr
     assert not (repo / "started").exists()
+
+
+@pytest.mark.parametrize("volume", [{"name": "shared"}, {}, {"name": "${SHARED}"}])
+def test_unscoped_volume_stops_before_startup(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, volume: dict[str, str]
+) -> None:
+    compose_provider(
+        repo,
+        monkeypatch,
+        f"""
+import sys
+from pathlib import Path
+if sys.argv[-3:] == ["config", "--format", "json"]:
+    print({json.dumps({"volumes": {"store": volume}})!r})
+    Path("checked").touch()
+elif "version" not in sys.argv:
+    Path("unexpected").touch()
+""",
+    )
+    assert main(["image-run", "--engine", "docker"]) == 2
+    assert (repo / "checked").exists()
+    assert not (repo / "unexpected").exists()
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [("27.5.1", 2), ("28.0.0-beta.1", 2), ("unknown", 2), ("28.0.0", 1), ("29.1.0", 1)],
+)
+def test_publish_checks_daemon_and_suppresses_forwarded_logs(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    version: str,
+    expected: int,
+) -> None:
+    compose_provider(
+        repo,
+        monkeypatch,
+        """
+import os, sys
+from pathlib import Path
+if sys.argv[1:] == ["version", "--format", "{{.Server.Version}}"]:
+    print(os.environ["DAEMON"])
+else:
+    Path(sys.argv[1]).touch()
+    if sys.argv[1] == "run":
+        sys.exit(1)
+    if sys.argv[1] == "logs":
+        print(os.environ["VALUE"])
+""",
+    )
+    monkeypatch.setenv("DAEMON", version)
+    monkeypatch.setenv("PREFIX", "first")
+    monkeypatch.setenv("VALUE", "first-private")
+    (repo / "checks.toml").write_text(
+        "[image-run]\nready='probe'\nimage='app'\npublish=['127.0.0.1:8080:80']\n"
+        "env=['PREFIX','VALUE']",
+        encoding="utf-8",
+    )
+    assert main(["image-run", "--engine", "docker"]) == expected
+    for action in ("run", "logs", "rm"):
+        assert (repo / action).exists() == (expected == 1)
+    err = capsys.readouterr().err
+    assert "private" not in err
+    assert ("Docker Engine 28" in err) == (expected == 2)

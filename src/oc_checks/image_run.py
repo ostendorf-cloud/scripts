@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
+import json
 import os
+import re
 import select
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from pathlib import Path
 from threading import current_thread, main_thread
+from typing import BinaryIO
 
 from . import settings
 from .settings import ImageRun
@@ -51,8 +55,10 @@ def execute(
     args: list[str],
     timeout: float,
     env: dict[str, str],
-    logs: tuple[str, ...] | None = None,
+    logs: bool = False,
     canceled: Callable[[], bool] = lambda: False,
+    capture: bytearray | None = None,
+    model: BinaryIO | None = None,
 ) -> int:
     if canceled():
         raise KeyboardInterrupt
@@ -61,23 +67,30 @@ def execute(
         args,
         cwd=root,
         env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE if logs is not None else subprocess.DEVNULL,
+        stdin=model if model is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE if logs or capture is not None else subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     ) as child:
         try:
-            raw = bytearray()
-            if logs is not None and child.stdout is not None:
+            raw = bytearray() if capture is None else capture
+            if child.stdout is not None:
                 while True:
+                    if canceled():
+                        raise KeyboardInterrupt
                     remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:
+                    if remaining <= 0:
                         raise TimeoutError
+                    if not select.select([child.stdout], [], [], min(remaining, 0.25))[0]:
+                        continue
                     chunk = os.read(child.stdout.fileno(), 4096)
                     if not chunk:
                         break
                     raw.extend(chunk)
-                    if len(raw) > 16384:
+                    if capture is not None:
+                        if len(raw) > 4 * 1024 * 1024:
+                            raise ValueError
+                    elif len(raw) > 16384:
                         print("image-run: logs exceed 16 KiB", file=sys.stderr)
                         return 1
             while not canceled():
@@ -91,10 +104,7 @@ def execute(
                     continue
             else:
                 raise KeyboardInterrupt
-            if status == 0 and logs is not None:
-                for key in logs:
-                    if env[key]:
-                        raw = raw.replace(os.fsencode(env[key]), b"[redacted]")
+            if status == 0 and logs:
                 print(raw.decode(errors="replace"), file=sys.stderr)
             return status
         finally:
@@ -175,6 +185,24 @@ def lifecycle(
     return int(failed)
 
 
+def validate_volumes(data: bytearray, name: str) -> None:
+    model = json.loads(data)
+    if not isinstance(model, dict) or not isinstance(model.get("volumes", {}), dict):
+        raise ValueError
+    for key, volume in model.get("volumes", {}).items():
+        if not isinstance(volume, dict):
+            raise ValueError
+        if volume.get("external") is True:
+            continue
+        if "$" in key or volume.get("name") != f"{name}_{key}":
+            raise ValueError
+
+
+def supports_publish(version: bytearray) -> bool:
+    match = re.fullmatch(rb"([0-9]+)\.[0-9]+\.[0-9]+(?:\+[\w.-]+)?", version.strip())
+    return match is not None and int(match[1]) >= 28
+
+
 def run(root: Path, engine: str, timeout: int) -> int:
     config = settings.current.get().image_run
     if config is None:
@@ -206,12 +234,27 @@ def run(root: Path, engine: str, timeout: int) -> int:
 
     _, logs, cleanup = commands(config, engine, name)
 
+    snapshot: BinaryIO | None = None
+
     def runner(args: list[str], limit: float) -> int:
+        command = args
+        if snapshot is not None and config.compose:
+            snapshot.seek(0)
+            directory = (root / config.compose).parent
+            command = [
+                engine,
+                "compose",
+                "--project-directory",
+                str(directory),
+                "--file",
+                "-",
+                *args[4:],
+            ]
         if args == logs:
-            return execute(root, args, limit, env, config.env)
+            return execute(root, command, limit, env, logs=not config.env, model=snapshot)
         if args == cleanup:
-            return execute(root, args, limit, env)
-        return execute(root, args, limit, env, canceled=lambda: interrupted)
+            return execute(root, command, limit, env, model=snapshot)
+        return execute(root, command, limit, env, canceled=lambda: interrupted, model=snapshot)
 
     def probe(args: list[str], limit: float) -> int:
         return execute(root, args, limit, probe_env, canceled=lambda: interrupted)
@@ -229,5 +272,35 @@ def run(root: Path, engine: str, timeout: int) -> int:
                 return 2
             if missing:
                 raise ValueError(f"Install a Compose provider for {engine}")
+        if config.compose or (engine == "docker" and config.publish):
+            output = bytearray()
+            if config.compose:
+                check = [
+                    engine,
+                    "compose",
+                    "--file",
+                    config.compose,
+                    "--project-name",
+                    name,
+                    "config",
+                    "--format",
+                    "json",
+                ]
+                requirement = "Compose config with project-scoped volumes"
+            else:
+                check = [engine, "version", "--format", "{{.Server.Version}}"]
+                requirement = "Docker Engine 28.0.0 or later for publish"
+            try:
+                if execute(root, check, timeout, env, canceled=lambda: interrupted, capture=output):
+                    raise ValueError
+                if config.compose:
+                    validate_volumes(output, name)
+                    snapshot = stack.enter_context(tempfile.TemporaryFile())
+                    snapshot.write(output)
+                elif not supports_publish(output):
+                    raise ValueError
+            except (*ERRORS, RecursionError):
+                print(f"image-run: expected {requirement}", file=sys.stderr)
+                return 2
         result = lifecycle(config, root, engine, name, timeout, runner, probe)
     return 1 if interrupted else result

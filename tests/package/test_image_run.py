@@ -141,24 +141,9 @@ def test_timeout_reaps_process(tmp_path: Path) -> None:
         os.waitpid(int(pid.read_text(encoding="utf-8")), os.WNOHANG)
 
 
-def test_log_redaction(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    env = dict(os.environ, VALUE="sensitive")
-    assert (
-        run.execute(
-            tmp_path,
-            [sys.executable, "-c", "import os; print(os.environ['VALUE'])"],
-            5,
-            env,
-            ("VALUE",),
-        )
-        == 0
-    )
-    assert capsys.readouterr().err.strip() == "[redacted]"
-
-
 def test_long_log_line_is_bounded(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     command = [sys.executable, "-c", "print('x' * 1000000)"]
-    assert run.execute(tmp_path, command, 5, dict(os.environ), ()) == 1
+    assert run.execute(tmp_path, command, 5, dict(os.environ), logs=True) == 1
     assert capsys.readouterr().err == "image-run: logs exceed 16 KiB\n"
 
 
