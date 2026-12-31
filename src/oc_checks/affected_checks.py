@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
+import fnmatch
 import json
 import os
 import re
+import stat
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -44,23 +46,45 @@ def matches(path: str, patterns: Sequence[str]) -> bool:
     return any(r.match(path) for r in positive) and not any(r.match(path) for r in negative)
 
 
+def _read_map(directory: int, name: str) -> dict[str, list[str]]:
+    try:
+        if not stat.S_ISREG(os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode):
+            raise MapError(f"{name}: expected a regular file")
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(name, flags, dir_fd=directory)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise MapError(f"{name}: expected a regular file")
+            with os.fdopen(fd, encoding="utf-8", closefd=False) as stream:
+                data = json.load(stream)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, RecursionError) as error:
+        raise MapError(f"{name}: {error}") from error
+    if not isinstance(data, dict) or not all(
+        isinstance(v, list) and all(isinstance(p, str) for p in v) for v in data.values()
+    ):
+        raise MapError(f"{name}: must be an object of lists of strings")
+    return data
+
+
 def load_map(root: Path) -> dict[str, list[str]]:
     """Merges every .github/affected-checks*.json. Entries of the same key are joined."""
     merged: dict[str, list[str]] = {}
-    files = sorted((root / ".github").glob("affected-checks*.json"))
-    if not files:
-        raise MapError("no file .github/affected-checks*.json")
-    for file in files:
+    try:
+        directory = os.open(root / ".github", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            data = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError) as error:
-            raise MapError(f"{file.name}: {error}") from error
-        if not isinstance(data, dict) or not all(
-            isinstance(v, list) and all(isinstance(p, str) for p in v) for v in data.values()
-        ):
-            raise MapError(f"{file.name}: must be an object of lists of strings")
-        for key, patterns in data.items():
-            merged.setdefault(key, []).extend(patterns)
+            entries = os.listdir(directory)  # noqa: PTH208 - Path.iterdir cannot use a directory fd.
+            files = sorted(fnmatch.filter(entries, "affected-checks*.json"))
+            if not files:
+                raise MapError("no file .github/affected-checks*.json")
+            for name in files:
+                for key, patterns in _read_map(directory, name).items():
+                    merged.setdefault(key, []).extend(patterns)
+        finally:
+            os.close(directory)
+    except OSError as error:
+        raise MapError(f".github: {error}") from error
     return merged
 
 

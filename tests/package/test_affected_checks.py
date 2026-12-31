@@ -43,7 +43,11 @@ def repo(tmp_path: Path) -> Path:
 
 def run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["oc-checks", "affected-checks", *args], cwd=root / "docs", capture_output=True, text=True
+        ["oc-checks", "affected-checks", *args],
+        cwd=root / "docs",
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
 
 
@@ -197,6 +201,26 @@ def test_bad_map(repo: Path, monkeypatch: pytest.MonkeyPatch, data: bytes | None
     assert (result.returncode, result.stdout) == (1, "")
     assert result.stderr.startswith("affected checks: ")
     assert not output.exists()
+
+
+@pytest.mark.parametrize("entry", ["directory-link", "map-link", "fifo"])
+def test_invalid_map_entry(repo: Path, monkeypatch: pytest.MonkeyPatch, entry: str) -> None:
+    directory = repo / ".github"
+    extra = directory / "affected-checks-extra.json"
+    if entry == "fifo":
+        os.mkfifo(extra)
+    else:
+        path = directory if entry == "directory-link" else directory / "affected-checks.json"
+        target = path.rename(repo.parent / f"{repo.name}-outside")
+        path.symlink_to(target, target_is_directory=target.is_dir())
+
+    output = repo / "out"
+    output.write_bytes(b"old=value\n")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    result = run(repo)
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr.startswith("affected checks: ")
+    assert output.read_bytes() == b"old=value\n"
 
 
 def test_output_failure(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
