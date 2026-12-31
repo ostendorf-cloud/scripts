@@ -147,7 +147,7 @@ wheels = [
 
 [[package]]
 name = "oc-checks"
-version = "0.1.0" # release-me: version
+version = "0.2.0" # release-me: version
 source = { editable = "." }
 
 [package.dev-dependencies]
