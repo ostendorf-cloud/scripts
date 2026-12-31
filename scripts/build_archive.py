@@ -2,6 +2,7 @@
 """Build a portable command from the wheel tested in this run."""
 
 import hashlib
+import os
 import subprocess
 import sys
 import tarfile
@@ -33,6 +34,27 @@ def archive(wheel: Path, output: Path) -> Path:
         return asset
 
 
+def check_selectors(root: Path, wheel: Path, command: Path) -> None:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("GIT_") and key != "GITHUB_OUTPUT"
+    }
+    checkout = root / "checkout"
+    checkout.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=checkout, env=env, check=True)
+    (checkout / ".github").mkdir()
+    (checkout / ".github/affected-checks.json").write_text(
+        '{"docs":["docs/**"],"code":["src/**"]}', encoding="utf-8"
+    )
+    for tool in (["uvx", "--from", str(wheel), "oc-checks"], [str(command)]):
+        result = subprocess.run(
+            [*tool, "affected-checks"], cwd=checkout, env=env, check=True, stdout=subprocess.PIPE
+        )
+        if result.stdout != b'["code", "docs"]\n':
+            sys.exit(f"{tool[0]} returned unexpected affected checks: {result.stdout!r}")
+
+
 def main() -> int:
     version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"][
         "version"
@@ -47,6 +69,7 @@ def main() -> int:
         with tarfile.open(asset) as bundle:
             bundle.extractall(root, filter="data")
         command = root / "oc-checks"
+        check_selectors(root, wheel, command)
         result = subprocess.run([command, "--version"], capture_output=True, text=True, check=True)
         if (
             result.stdout.strip() != version

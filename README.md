@@ -21,7 +21,7 @@
 
 ## 📦 Install
 
-Use Git and mise on a Unix system. After the first release, choose a [published version](https://github.com/ostendorf-cloud/scripts/releases). The example assumes `v0.1.0`. Download its three files into an empty directory and verify them before trusting the first lockfile.
+Use Git and mise on a Unix system. Choose a [published version](https://github.com/ostendorf-cloud/scripts/releases). The example assumes `v0.1.0`. Download its three files into an empty directory and verify them before trusting the first lockfile.
 
 ```sh
 gh release download v0.1.0 --repo ostendorf-cloud/scripts
@@ -57,6 +57,7 @@ Run `mise exec -- oc-checks` followed by a command below. Use `--help` to list t
 
 | Command | What it checks |
 | --- | --- |
+| `affected-checks` | List CI jobs for changed paths. |
 | `commit-msg FILE` | Read a message relative to the current directory. Check its subject, body markers and sign-off. |
 | `commit-subjects` | Check Conventional Commit subjects up to 72 characters, a blank second line and attribution rules. Omit a final period and task numbers. |
 | `commit-signoff` | Require a `Signed-off-by` line. Use `git commit -s -S`. |
@@ -81,6 +82,43 @@ exec mise exec -- oc-checks commit-msg "$1"
 ```
 
 Local checks work offline after installation. Only `commit-signatures` on a GitHub `pull_request` needs the network. Give the job read access to contents and pull requests. Pass the workflow token as `GITHUB_TOKEN` to that step. Actions supplies the event name, event path, repository and API URL. The command accepts only `https://api.github.com`. It checks pages of 100 against the event head and count. Split requests above 250 commits. Transient errors get two retries after 2 and 4 seconds. If the head changed, check the newest run.
+
+## 🗂️ Affected checks
+
+The install example pins 0.1.0, which lacks `affected-checks`. Choose a release that lists the command in `oc-checks --help`. In a source checkout, use `uv run --locked oc-checks affected-checks`.
+
+Run the command from any directory in the caller's Git checkout. It skips `checks.toml` and reads every `.github/affected-checks*.json` at the root in filename order. Each file must contain a UTF-8 JSON object. The selector joins the pattern lists for repeated keys across files.
+
+For example, save this map as `.github/affected-checks.json`.
+
+```json
+{
+  "always": ["Taskfile.yaml"],
+  "docs": ["docs/**"],
+  "lint": ["**/*.py", "!vendor/**"]
+}
+```
+
+Patterns match the whole path from the root. Unlike settings globs, `*` stays within one path component. A `?` matches one character except a slash. A `**` crosses directories and `**/` also matches zero directories. Other characters are literal. A leading `!` excludes a path even if another pattern includes it. Another changed path can still select the job. A match on `always` selects all jobs. The output omits that key.
+
+All six options take strings. You can omit any of them.
+
+| Option | Default | Value |
+| --- | --- | --- |
+| `--base` | Empty | Base revision |
+| `--head` | `HEAD` | Head revision |
+| `--event` | `pull_request` | GitHub event name |
+| `--repository` | Empty | Target repository as `owner/name` |
+| `--head-ref` | Empty | Source branch name |
+| `--head-repository` | Empty | Source repository as `owner/name` |
+
+Fetch full history in CI. For a pull request, `oc-checks affected-checks --base origin/main` compares the merge base with `HEAD`. Moving `docs/example.md` to `src/example.py` counts both paths. An empty diff returns `[]`. An unmatched path selects no job. Use `["**"]` for a job that covers every path.
+
+Other events select all jobs. So do a missing base, an unusable revision and a failed diff. If both repository names are present and equal, a pull request from `release-me/main` also selects all jobs. Forks follow the usual path rules.
+
+On success the command exits 0 and prints one sorted JSON array of job IDs followed by a newline. If `GITHUB_OUTPUT` names a file, it appends the same array as a UTF-8 line such as `checks=["docs", "lint"]`. Diagnostics and the release notice go to stderr.
+
+Missing, unreadable or malformed maps produce no selection and exit 1. An output write failure also exits 1. Incorrect usage or failure to locate the checkout exits 2. In this workflow, if selection fails, eligible jobs run regardless of paths. Cancellation and event conditions still apply.
 
 ## ⚙️ Settings
 

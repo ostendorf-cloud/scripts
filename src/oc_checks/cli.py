@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -8,6 +9,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from . import (
+    affected_checks,
     check_commit_signatures,
     check_commits,
     check_license_headers,
@@ -20,10 +22,38 @@ from . import (
 )
 
 
+def select_checks(root: Path, args: argparse.Namespace) -> int:
+    try:
+        checks = affected_checks.load_map(root)
+        changed = None
+        if affected_checks.is_release_pull_request(
+            args.event, args.head_ref, args.head_repository, args.repository
+        ):
+            print("affected checks: every check runs: the release pull request", file=sys.stderr)
+        elif args.event == "pull_request" and args.base:
+            changed = affected_checks.changed_files(root, args.base, args.head)
+        text = json.dumps(affected_checks.affected(checks, changed))
+        if output := os.environ.get("GITHUB_OUTPUT"):
+            with Path(output).open("a", encoding="utf-8") as handle:
+                handle.write(f"checks={text}\n")
+        print(text, flush=True)
+    except (affected_checks.MapError, OSError) as error:
+        print(f"affected checks: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="oc-checks")
     parser.add_argument("--version", action="version", version=version("oc-checks"))
     commands = parser.add_subparsers(dest="command", required=True)
+    selector = commands.add_parser("affected-checks", allow_abbrev=False)
+    selector.add_argument("--base", default="")
+    selector.add_argument("--head", default="HEAD")
+    selector.add_argument("--event", default="pull_request")
+    selector.add_argument("--repository", default="")
+    selector.add_argument("--head-ref", default="")
+    selector.add_argument("--head-repository", default="")
     commands.add_parser("commit-msg").add_argument("file")
     for rule in check_commits.RULES:
         command = commands.add_parser("commit-" + rule)
@@ -48,6 +78,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         root = Path(
             check_commits.git(Path.cwd(), "rev-parse", "--show-toplevel").removesuffix("\n")
         )
+        if args.command == "affected-checks":
+            return select_checks(root, args)
         with settings.current.set(settings.read(root)):
             if args.command == "lighthouse":
                 return check_lighthouse.run(root, args.origin, args.storage_state)
