@@ -59,6 +59,24 @@ def valid_image(ref: str) -> bool:
     )
 
 
+def validate_chart_tree(root: Path, chart: Path) -> None:
+    try:
+        chart = chart.resolve(strict=True)
+        if not chart.is_relative_to(root):
+            raise ValueError("use a chart inside the repository")
+        pending = [(chart, {chart})]
+        while pending:
+            directory, ancestors = pending.pop()
+            for entry in directory.iterdir():
+                target = entry.resolve(strict=True) if entry.is_symlink() else entry
+                if not target.is_relative_to(root) or target in ancestors:
+                    raise ValueError("use chart paths inside the repository without cycles")
+                if target.is_dir():
+                    pending.append((target, ancestors | {target}))
+    except OSError:
+        raise ValueError("check chart paths and permissions") from None
+
+
 def parse(root: Path, args: argparse.Namespace) -> Plan:
     def local(value: str, *, executable: bool = False) -> Path:
         path = Path(value).resolve()
@@ -76,6 +94,7 @@ def parse(root: Path, args: argparse.Namespace) -> Plan:
     if not chart.is_relative_to(root) or not (chart / "Chart.yaml").is_file():
         raise ValueError("expected a repository chart with Chart.yaml")
     local(str(chart / "Chart.yaml"))
+    validate_chart_tree(root, chart)
     for name, limit in [(args.release, 53), (args.namespace, 63)]:
         if len(name) > limit or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", name):
             raise ValueError("use lowercase DNS labels for release and namespace")
@@ -269,6 +288,10 @@ class Cluster:
             path.unlink(missing_ok=True)
         if p.setup:
             self.call("setup", [str(p.setup)])
+            try:
+                validate_chart_tree(p.root, p.chart)
+            except ValueError as error:
+                raise StageError(str(error)) from error
         self.call("Helm install", helm(p))
         if p.verify:
             self.call("verify", [str(p.verify)])
@@ -349,7 +372,10 @@ def run(
         if os.pathsep in tmp:
             print("Choose a TMPDIR without the path list separator.", file=sys.stderr)
             return 2
+        env.pop("HELM_DRIVER_SQL_CONNECTION_STRING", None)
         env.update(
+            KUBERC="off",
+            HELM_DRIVER="secret",
             KUBECONFIG=str(Path(tmp) / "config"),
             CHART_RELEASE=plan.release,
             CHART_NAMESPACE=plan.namespace,

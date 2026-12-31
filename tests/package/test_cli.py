@@ -755,6 +755,43 @@ def test_chart_paths(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert run.call_args.args[0].chart == Path.cwd()
 
 
+@pytest.mark.parametrize("target", ["file", "directory", "cycle"])
+def test_chart_links(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    from oc_checks import chart_install
+
+    run = Mock(return_value=0)
+    monkeypatch.setattr(chart_install, "command", run)
+    monkeypatch.setattr(chart_install.shutil, "which", lambda _: "tool")
+    Path("Chart.yaml").touch()
+    shared = repo / "shared"
+    shared.mkdir()
+    Path("templates").symlink_to(shared)
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "data").touch()
+    link = shared / "nested"
+    link.symlink_to({"file": outside / "data", "directory": outside, "cycle": shared}[target])
+    args = [
+        "chart-install",
+        "--engine",
+        "docker",
+        "--release",
+        "demo",
+        "--namespace",
+        "demo",
+        "--chart",
+        ".",
+    ]
+    assert main(args) == 2
+    run.assert_not_called()
+    link.unlink()
+    assert main(args) == 0
+
+
 def test_no_raw_helm_flags(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as result:
         main(

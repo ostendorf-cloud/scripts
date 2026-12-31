@@ -29,6 +29,9 @@ class Engine:
         assert env["CHART_RELEASE"] == "example"
         assert env["CHART_NAMESPACE"] == "demo"
         assert "HELM_KUBEAPISERVER" not in env
+        assert env["KUBERC"] == "off"
+        assert env["HELM_DRIVER"] == "secret"
+        assert "HELM_DRIVER_SQL_CONNECTION_STRING" not in env
         self.config = Path(env["KUBECONFIG"])
         if self.fail in args:
             raise OSError("private")
@@ -68,6 +71,9 @@ def test_import_and_order(
 ) -> None:
     monkeypatch.setenv("KUBECONFIG", "host")
     monkeypatch.setenv("HELM_KUBEAPISERVER", "host")
+    monkeypatch.setenv("HELM_DRIVER", "sql")
+    monkeypatch.setenv("HELM_DRIVER_SQL_CONNECTION_STRING", "host")
+    monkeypatch.setenv("KUBERC", "host")
     monkeypatch.setattr(chart.platform, "machine", lambda: "x86_64")
     fake = Engine()
     plan = chart.Plan(
@@ -126,6 +132,9 @@ def test_import_and_order(
         [engine, "rm", "-fv", "a" * 64],
     ]
     assert os.environ["KUBECONFIG"] == "host"
+    assert os.environ["KUBERC"] == "host"
+    assert os.environ["HELM_DRIVER"] == "sql"
+    assert os.environ["HELM_DRIVER_SQL_CONNECTION_STRING"] == "host"
     assert not fake.config.parent.exists()
     assert (
         chart.save(engine, "localhost/app:local", Path(path), "arm64")[-1] == "localhost/app:local"
@@ -135,7 +144,13 @@ def test_import_and_order(
 @pytest.mark.parametrize(
     "failure", ["run", "import", "setup", "install", "verify", "rm", "expiry", "interrupt"]
 )
-def test_failed_stage(tmp_path: Path, failure: str, capsys: pytest.CaptureFixture[str]) -> None:
+def test_failed_stage(
+    tmp_path: Path,
+    failure: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("KUBERC", raising=False)
     fake = Engine(failure)
     fake.timeout = 3
     plan = chart.Plan(
@@ -270,3 +285,18 @@ with open("child.lock", "w") as lock:
                 if time.monotonic() >= deadline:
                     pytest.fail("background child still holds the lock")
                 time.sleep(0.01)
+
+
+def test_setup_changes_chart(tmp_path: Path) -> None:
+    fake = Engine()
+    plan = chart.Plan(tmp_path, "docker", tmp_path, "example", "demo", setup=Path("setup"))
+
+    def runner(args: list[str], root: Path, env: dict[str, str], timeout: float) -> str:
+        if args == ["setup"]:
+            (root / "templates").symlink_to(root.parent)
+        return fake(args, root, env, timeout)
+
+    assert chart.run(plan, runner, lambda: fake.now, fake.sleep) == 1
+    assert all(cmd[0] != "helm" for cmd in fake.commands)
+    assert fake.commands[-1][1] == "rm"
+    assert not fake.config.parent.exists()
