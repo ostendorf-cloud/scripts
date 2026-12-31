@@ -13,8 +13,9 @@ from unittest.mock import Mock
 
 import pytest
 
+from oc_checks import check_commits, settings
 from oc_checks import check_lighthouse as lh
-from oc_checks import settings
+from oc_checks.cli import main
 
 URL = "http://127.0.0.1:47391"
 FLOORS = {"performance": 80, "accessibility": 100, "best-practices": 90, "seo": 100}
@@ -329,3 +330,32 @@ def test_duplicate_state_fields(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="Cannot read"):
         lh.read_state(path, URL)
+
+
+def test_cookie_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(check_commits, "git", Mock(return_value=str(tmp_path)))
+    monkeypatch.setattr(subprocess, "run", Mock(return_value=Mock(returncode=0)))
+    state = tmp_path / "state"
+    args = ["lighthouse", "--origin", "site=" + URL, "--storage-state", f"site={state}"]
+    floors = "performance=80, accessibility=100, best-practices=90"
+    config_file = tmp_path / "checks.toml"
+    base = f"[lighthouse]\nphone={{{floors}}}\ndesktop={{{floors}}}\n"
+    detail = '[lighthouse.pages.items]\norigin="site"\npath="/items/1"\nsigned_in=true\n'
+    admin = '[lighthouse.pages.admin]\norigin="site"\npath="/admin"\nsigned_in=true\n'
+    config_file.write_text(base + detail, encoding="utf-8")
+    jar = [COOKIE, COOKIE | {"path": "/admin"}]
+    state.write_text(json.dumps({"origins": [], "cookies": jar}), encoding="utf-8")
+    monkeypatch.setenv("CHROME_PATH", sys.executable)
+    monkeypatch.setattr(shutil, "which", Mock(return_value="node"))
+    monkeypatch.setattr(tempfile, "mkdtemp", Mock(return_value=str(tmp_path)))
+    inspect_pair = Mock(return_value=True)
+    monkeypatch.setattr(lh, "audit", inspect_pair)
+    assert main(args) == 2
+    jar[0] = COOKIE | {"path": "/items"}
+    state.write_text(json.dumps({"origins": [], "cookies": jar}), encoding="utf-8")
+    config_file.write_text(base + detail + admin, encoding="utf-8")
+    assert main(args) == 0
+    assert inspect_pair.call_count == 4
+    for call in inspect_pair.call_args_list:
+        job = call.args[1]
+        assert job.cookies == [COOKIE | {"path": "/" + job.name}]

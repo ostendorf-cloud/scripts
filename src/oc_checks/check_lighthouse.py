@@ -383,11 +383,20 @@ def run(root: Path, origins: list[str], states: list[str]) -> int:
     cookies = {
         name: read_state(Path(path), urls[name]) for name, path in mappings(states, signed).items()
     }
-    for page in config.pages.values():
-        if page.signed_in and not any(
-            cookie_matches(str(cookie["path"]), page.path) for cookie in cookies[page.origin]
-        ):
-            raise ValueError("No matching cookie for a signed-in page")
+    page_cookies = {
+        name: [
+            cookie
+            for cookie in cookies[page.origin]
+            if cookie_matches(str(cookie["path"]), page.path)
+        ]
+        for name, page in config.pages.items()
+        if page.signed_in
+    }
+    if not all(page_cookies.values()):
+        raise ValueError("No matching cookie for a signed-in page")
+    matched = {cookie["path"] for group in page_cookies.values() for cookie in group}
+    if any(cookie["path"] not in matched for jar in cookies.values() for cookie in jar):
+        raise ValueError("Cookie unrelated to signed-in pages")
     chrome = os.environ.get("CHROME_PATH")
     if (
         not chrome
@@ -424,7 +433,7 @@ def run(root: Path, origins: list[str], states: list[str]) -> int:
             page,
             floors,
             urls[page.origin],
-            cookies[page.origin] if page.signed_in else [],
+            page_cookies.get(name, []),
             directory / name / profile,
         )
         for name, page in config.pages.items()
