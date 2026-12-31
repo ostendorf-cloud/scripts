@@ -18,6 +18,7 @@ from . import (
     check_spelling,
     check_wording,
     commit_msg,
+    image_run,
     settings,
 )
 
@@ -63,6 +64,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("license-headers", allow_abbrev=False).add_argument(
         "--fix", action="store_true"
     )
+    image = commands.add_parser("image-run", allow_abbrev=False)
+    image.add_argument("--engine", choices=("docker", "podman"), required=True)
+    image.add_argument("--timeout", type=int, default=300, metavar="SECONDS")
     lighthouse = commands.add_parser("lighthouse", allow_abbrev=False)
     lighthouse.add_argument("--origin", metavar="NAME=URL", action="append", default=[])
     lighthouse.add_argument("--storage-state", metavar="NAME=FILE", action="append", default=[])
@@ -81,6 +85,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "affected-checks":
             return select_checks(root, args)
         with settings.current.set(settings.read(root)):
+            if args.command == "image-run":
+                return image_run.run(root, args.engine, args.timeout)
             if args.command == "lighthouse":
                 return check_lighthouse.run(root, args.origin, args.storage_state)
             if args.command == "commit-msg":

@@ -332,3 +332,110 @@ def test_lighthouse_inputs(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert main([*args, "--storage-state", "site=unrelated"]) == 2
     monkeypatch.delenv("CHROME_PATH", raising=False)
     assert main(args) == 2
+
+
+@pytest.mark.parametrize(
+    ("args", "status"),
+    [
+        (["--help"], 0),
+        ([], 2),
+        (["--eng", "docker"], 2),
+        (["--engine", "other"], 2),
+        (["--engine", "docker", "--time", "1"], 2),
+    ],
+)
+def test_image_arguments(args: list[str], status: int) -> None:
+    with pytest.raises(SystemExit) as result:
+        main(["image-run", *args])
+    assert result.value.code == status
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "",
+        "ready='probe'",
+        "image=true",
+        "image=''",
+        "image='--help'",
+        "image='app'\ncompose='file'",
+        "compose='file'\nenv=[]",
+        "compose='../file'",
+        "image='app'\nverify='/outside'",
+        "image='app'\nuser=''",
+        "image='app'\nunknown=true",
+        "image='app'\nenv=['VALUE=x']",
+        "image='app'\nenv=['MISSING_FIXTURE_ENV']",
+        "image='app'\npublish=['0.0.0.0:80:80']",
+        "image='app'\npublish=['127.0.0.1:0:1']",
+        "image='app'\npublish=['127.0.0.1:1:65536']",
+        "image='app'\nverify='escape'",
+    ],
+)
+def test_image_invalid(repo: Path, section: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    execute = Mock()
+    monkeypatch.setattr("oc_checks.image_run.execute", execute)
+    monkeypatch.setattr("oc_checks.image_run.shutil.which", lambda _: "engine")
+    monkeypatch.delenv("MISSING_FIXTURE_ENV", raising=False)
+    (repo / "probe").touch(mode=0o700)
+    (repo / "escape").symlink_to(Path(__file__).resolve())
+    (repo / "checks.toml").write_text("[image-run]\nready='probe'\n" + section, encoding="utf-8")
+    assert main(["image-run", "--engine", "docker"]) == 2
+    execute.assert_not_called()
+
+
+def test_image_root_and_names(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    execute = Mock(return_value=0)
+    monkeypatch.setattr("oc_checks.image_run.execute", execute)
+    args = ["image-run", "--engine", "docker"]
+    (repo / "checks.toml").write_text("[image-run]\nimage='app'", encoding="utf-8")
+    assert main(args) == 2
+    (repo / "checks.toml").unlink()
+    assert main(args) == 2
+    (repo / "checks.toml").write_text(
+        "[image-run]\nready='probe'\nimage='app'\nenv=['VALUE']", encoding="utf-8"
+    )
+    monkeypatch.setenv("VALUE", "private-value")
+    assert main(["spelling"]) == 0
+    assert main(args) == 2
+    (repo / "probe").touch(mode=0o600)
+    assert main(args) == 2
+    (repo / "probe").chmod(0o700)
+    monkeypatch.setattr("oc_checks.image_run.shutil.which", lambda _: None)
+    assert main(args) == 2
+    monkeypatch.setattr("oc_checks.image_run.shutil.which", lambda _: "engine")
+    assert main([*args, "--timeout", "0"]) == 2
+    execute.assert_not_called()
+    names = set()
+    for _ in range(2):
+        assert main(args) == 0
+        start, probe, cleanup = execute.call_args_list[-3:]
+        assert start.args[2] == 300
+        assert probe.args[:2] == (repo, [str(repo / "probe")])
+        env = probe.args[3]
+        assert env["IMAGE_RUN_ENGINE"] == "docker"
+        name = env["IMAGE_RUN_NAME"]
+        names.add(name)
+        assert name in start.args[1]
+        assert name in cleanup.args[1]
+        assert start.args[1][-3:] == ["--env", "VALUE", "app"]
+    assert len(names) == 2
+    execute.side_effect = [1, 0, 0]
+    assert main(args) == 1
+
+
+def test_image_compose_prerequisites(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    execute = Mock(return_value=1)
+    monkeypatch.setattr("oc_checks.image_run.execute", execute)
+    monkeypatch.setattr("oc_checks.image_run.shutil.which", lambda _: "engine")
+    (repo / "checks.toml").write_text(
+        "[image-run]\nready='probe'\ncompose='stack.yaml'", encoding="utf-8"
+    )
+    (repo / "probe").touch(mode=0o700)
+    args = ["image-run", "--engine", "podman"]
+    assert main(args) == 2
+    execute.assert_not_called()
+    (repo / "stack.yaml").touch()
+    assert main(args) == 2
+    execute.assert_called_once()
+    assert execute.call_args.args[1] == ["podman", "compose", "version"]
