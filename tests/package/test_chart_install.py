@@ -333,3 +333,43 @@ def test_chart_validation_timeout_after_setup(
     assert all(cmd[0] != "helm" for cmd in fake.commands)
     assert fake.commands[-1][1] == "rm"
     assert not fake.config.parent.exists()
+
+
+def test_fixture_waits_for_default_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    import runpy
+
+    monkeypatch.setenv("ENGINE", "docker")
+    monkeypatch.setenv("KUBECONFIG", "unused")
+    monkeypatch.setenv("CHART_NAMESPACE", "demo")
+    monkeypatch.setattr("subprocess.check_output", Mock(return_value=""))
+    run = Mock()
+    monkeypatch.setattr("subprocess.run", run)
+    setup = Path(__file__).parents[1] / "fixtures" / "setup.py"
+    runpy.run_path(str(setup), run_name="__main__")
+    commands = [call.args[0] for call in run.call_args_list]
+    assert commands[0] == ["kubectl", "create", "namespace", "demo"]
+    assert commands[1] == [
+        "kubectl",
+        "-n",
+        "demo",
+        "wait",
+        "--for=create",
+        "serviceaccount/default",
+        "--timeout=60s",
+    ]
+    assert run.call_args_list[1].kwargs["check"]
+
+
+def test_helm_error_hides_server_message(tmp_path: Path) -> None:
+    binary = tmp_path / "helm"
+    binary.write_text(
+        "#!/bin/sh\necho 'private: serviceaccount \"default\" not found' >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    binary.chmod(0o700)
+    plan = chart.Plan(tmp_path, "docker", tmp_path, "example", "demo")
+    cluster = chart.Cluster(
+        plan, "test", {"PATH": str(tmp_path)}, chart.execute, time.monotonic, time.sleep
+    )
+    with pytest.raises(chart.StageError, match=r"^Helm install failed: missing service account$"):
+        cluster.call("Helm install", chart.helm(plan))

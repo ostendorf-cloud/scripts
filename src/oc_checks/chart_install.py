@@ -204,6 +204,10 @@ def helm(plan: Plan) -> list[str]:
     return args
 
 
+class HelmError(StageError):
+    pass
+
+
 def execute(cmd: list[str], root: Path, env: dict[str, str], timeout: float) -> str:
     with (
         tempfile.TemporaryFile() as output,
@@ -213,7 +217,7 @@ def execute(cmd: list[str], root: Path, env: dict[str, str], timeout: float) -> 
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=output,
-            stderr=subprocess.DEVNULL,
+            stderr=output if cmd[:2] == ["helm", "install"] else subprocess.DEVNULL,
             start_new_session=True,
         ) as child,
     ):
@@ -225,10 +229,25 @@ def execute(cmd: list[str], root: Path, env: dict[str, str], timeout: float) -> 
             # A successful hook may still have a port forward in its process group.
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGKILL)
-        if status:
-            raise StageError(f"exit {status}")
         output.seek(0)
-        return output.read(65536).decode("utf-8", "replace")
+        result = output.read(65536).decode("utf-8", "replace")
+        if status:
+            if cmd[:2] == ["helm", "install"]:
+                for fragment, reason in (
+                    ('serviceaccount "default" not found', "missing service account"),
+                    ("already exists", "resource already exists"),
+                    ("is invalid", "invalid resource"),
+                    ("forbidden", "access forbidden"),
+                    ("cluster unreachable", "cluster unreachable"),
+                    ("conflict", "resource conflict"),
+                    ("failed to pull image", "image pull failed"),
+                    ("deadline exceeded", "deadline exceeded"),
+                    ("failed to create", "resource creation failed"),
+                ):
+                    if fragment in result.lower():
+                        raise HelmError(reason)
+            raise StageError(f"exit {status}")
+        return result
 
 
 @dataclass
@@ -245,6 +264,8 @@ class Cluster:
             return self.runner(cmd, self.plan.root, self.env, timeout or self.plan.timeout)
         except TimeoutError:
             raise StageError(f"{stage} timed out") from None
+        except HelmError as error:
+            raise StageError(f"{stage} failed: {error}") from None
         except StageError, OSError:
             raise StageError(f"{stage} failed") from None
 

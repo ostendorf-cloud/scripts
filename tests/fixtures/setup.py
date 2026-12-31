@@ -33,6 +33,19 @@ def main() -> None:
             "kubectl",
             "-n",
             namespace,
+            "wait",
+            "--for=create",
+            "serviceaccount/default",
+            "--timeout=60s",
+        ],
+        check=True,
+        timeout=65,
+    )
+    subprocess.run(
+        [
+            "kubectl",
+            "-n",
+            namespace,
             "create",
             "configmap",
             "sample",
