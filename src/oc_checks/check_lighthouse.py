@@ -16,7 +16,6 @@ from urllib.parse import urlsplit
 
 from . import settings
 
-WORKERS = 2
 TIMEOUT = 60
 
 AUDIT = r"""
@@ -464,7 +463,7 @@ def run(root: Path, origins: list[str], states: list[str]) -> int:
             name,
             profile,
             page,
-            floors,
+            floors | {"performance": page.performance.get(profile, floors["performance"])},
             urls[page.origin],
             page_cookies.get(name, []),
             directory / name / profile,
@@ -477,7 +476,7 @@ def run(root: Path, origins: list[str], states: list[str]) -> int:
         for sig in (signal.SIGTERM, signal.SIGINT):
             previous = signal.signal(sig, cancellation.request)
             stack.callback(signal.signal, sig, previous)
-        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        with ThreadPoolExecutor(max_workers=config.workers) as pool:
             results = list(
                 pool.map(lambda pair: not cancellation.requested and audit(root, pair), pairs)
             )

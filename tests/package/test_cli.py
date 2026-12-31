@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from oc_checks import check_commit_signatures as signatures
+from oc_checks import check_lighthouse, settings
 from oc_checks.cli import main
 
 
@@ -336,6 +337,49 @@ def test_lighthouse_inputs(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert main([*args, "--storage-state", "site=unrelated"]) == 2
     monkeypatch.delenv("CHROME_PATH", raising=False)
     assert main(args) == 2
+
+
+@pytest.mark.parametrize(
+    ("workers", "performance", "error"),
+    [
+        ("1", "{phone=75, desktop=85}", ""),
+        ("3", "{}", "lighthouse.workers"),
+        ("2", "{phone=true}", "lighthouse.pages.docs.performance.phone"),
+    ],
+)
+def test_lighthouse_settings(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    workers: str,
+    performance: str,
+    error: str,
+) -> None:
+    floors = "performance=80, accessibility=100, best-practices=90"
+    (repo / "checks.toml").write_text(
+        f"[lighthouse]\nworkers={workers}\nphone={{{floors}}}\ndesktop={{{floors}}}\n"
+        '[lighthouse.pages.docs]\norigin="site"\npath="/"\n'
+        f"performance={performance}\n",
+        encoding="utf-8",
+    )
+
+    def dispatch(root: Path, origins: list[str], states: list[str]) -> int:
+        config = settings.current.get().lighthouse
+        assert config is not None
+        assert config.workers == 1
+        assert config.pages["docs"].performance == {"phone": 75, "desktop": 85}
+        return 0
+
+    run = Mock(side_effect=dispatch)
+    monkeypatch.setattr(check_lighthouse, "run", run)
+    status = main(["lighthouse", "--origin", "site=http://localhost:42519"])
+    if error:
+        assert status == 2
+        assert error in capsys.readouterr().err
+        run.assert_not_called()
+    else:
+        assert status == 0
+        run.assert_called_once()
 
 
 @pytest.mark.parametrize(

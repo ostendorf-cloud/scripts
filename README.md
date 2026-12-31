@@ -201,6 +201,9 @@ Set `CHROME_PATH` to the absolute path of the installed `chrome-headless-shell` 
 Add settings like these to `checks.toml`.
 
 ```toml
+[lighthouse]
+workers = 1
+
 [lighthouse.phone]
 performance = 80
 accessibility = 100
@@ -218,6 +221,7 @@ origin = "site"
 path = "/"
 final = "/guide/"
 seo = true
+performance = { phone = 75, desktop = 85 }
 
 [lighthouse.pages.detail]
 origin = "app"
@@ -226,6 +230,10 @@ signed_in = true
 open = "button.details"
 visible = "dialog[open]"
 ```
+
+Each page can set a performance floor for `phone`, `desktop` or both. Use integers from 0 through 100. Each omitted profile keeps its shared floor. The navigation score line for each page and profile shows the applied floor divided by 100. For example, the phone audit for `docs` prints `floor 0.75`.
+
+`workers` accepts the integers 1 and 2. By default, two workers audit up to two page and profile pairs at once. Parallel audits can lower performance scores. Set `workers = 1` to run audits sequentially.
 
 Start the sites with isolated test data. Save the signed-in Playwright storage state in a private file. Pass each origin once. For public pages alone, omit the detail table, its origin and the state argument.
 
@@ -242,7 +250,7 @@ Both profiles require integer floors from 0 to 100 for performance, accessibilit
 
 One origin can use signed-in state. Supply a Playwright JSON file with nonempty `cookies` for the exact host and an empty `origins` array. Local storage and IndexedDB are unsupported. Signed-in loads block requests to other origins, including other ports. Use a protected page with a visible sign-in indicator to detect expired sessions.
 
-Each page gets a fresh Chromium profile for each Lighthouse preset, mobile for phone and desktop for desktop. Up to two pairs run at once with a 60 second limit per pair. The optional `visible` CSS selector must appear within five seconds on the audited page. With `open`, the check clicks that selector once after navigation, waits for the required `visible` target and takes a separate snapshot. Accessibility, best practices and opted-in SEO apply to both reports. Performance and load metrics come from navigation alone.
+Each page gets a fresh Chromium profile for each Lighthouse preset, mobile for phone and desktop for desktop. Each pair has a 60 second time limit. The optional `visible` CSS selector must appear within five seconds on the audited page. With `open`, the check clicks that selector once after navigation, waits for the required `visible` target and takes a separate snapshot. Accessibility, best practices and opted-in SEO apply to both reports. Performance and load metrics come from navigation alone.
 
 The command prints a private temporary directory. Look under `<page>/<profile>/` for `navigation.html` and `navigation.json`, plus `snapshot.html` and `snapshot.json` after a click. Completed reports survive failures. Reports and state can contain private data. Keep them local, exclude them from uploads and delete them after review. Stop the sites when the check finishes.
 
