@@ -2,12 +2,15 @@
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, local
 from unittest.mock import Mock, call
 
 import pytest
 
 from oc_checks import image_run as run
+from oc_checks import settings
 from oc_checks.settings import ImageRun
 
 
@@ -145,3 +148,43 @@ def test_log_redaction(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> No
         == 0
     )
     assert capsys.readouterr().err.strip() == "[redacted]"
+
+
+def test_long_log_line_is_bounded(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    command = [sys.executable, "-c", "print('x' * 1000000)"]
+    assert run.execute(tmp_path, command, 5, dict(os.environ), ()) == 1
+    assert capsys.readouterr().err == "image-run: logs exceed 16 KiB\n"
+
+
+def test_concurrent_runs_keep_their_own_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    barrier = Barrier(2)
+    (tmp_path / "ready").touch(mode=0o700)
+    monkeypatch.setattr(run.shutil, "which", lambda _: "docker")
+
+    state = local()
+
+    def execute(
+        root: Path, args: list[str], limit: float, env: dict[str, str], **kwargs: object
+    ) -> int:
+        if len(args) == 1:
+            assert env["IMAGE_RUN_NAME"] == state.name
+        elif args[1] == "run":
+            state.name = args[args.index("--name") + 1]
+            barrier.wait(timeout=5)
+        else:
+            assert args[-1] == state.name
+        return 0
+
+    monkeypatch.setattr(run, "execute", execute)
+
+    def invoke() -> str:
+        config = ImageRun("ready", image="sample:dev")
+        with settings.current.set(settings.Settings(image_run=config)):
+            assert run.run(tmp_path, "docker", 5) == 0
+        return str(state.name)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = [pool.submit(invoke) for _ in range(2)]
+        assert first.result() != second.result()

@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 import os
+import select
 import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from collections.abc import Callable
@@ -55,48 +55,50 @@ def execute(
     timeout: float,
     env: dict[str, str],
     logs: tuple[str, ...] | None = None,
-    cancelled: Callable[[], bool] = lambda: False,
+    canceled: Callable[[], bool] = lambda: False,
 ) -> int:
-    if cancelled():
+    if canceled():
         raise KeyboardInterrupt
     deadline = time.monotonic() + timeout
-    with tempfile.TemporaryFile() as output:
-        child = subprocess.Popen(
-            args,
-            cwd=root,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=output if logs is not None else subprocess.DEVNULL,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+    with subprocess.Popen(
+        args,
+        cwd=root,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE if logs is not None else subprocess.DEVNULL,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    ) as child:
         try:
-            while not cancelled():
+            if logs is not None and child.stdout is not None:
+                raw = bytearray()
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:
+                        raise TimeoutError
+                    chunk = os.read(child.stdout.fileno(), 4096)
+                    if not chunk:
+                        break
+                    raw.extend(chunk)
+                    if len(raw) > 16384:
+                        print("image-run: logs exceed 16 KiB", file=sys.stderr)
+                        return 1
+                for key in logs:
+                    if env[key]:
+                        raw = raw.replace(os.fsencode(env[key]), b"[redacted]")
+                print(raw.decode(errors="replace"), file=sys.stderr)
+            while not canceled():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError
                 try:
-                    code = child.wait(timeout=min(remaining, 0.25))
-                    break
+                    return child.wait(timeout=min(remaining, 0.25))
                 except subprocess.TimeoutExpired:
                     continue
-            else:
-                raise KeyboardInterrupt
+            raise KeyboardInterrupt
         finally:
             with suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
-        if logs is not None:
-            output.seek(0)
-            raw = output.read(16385)
-            if len(raw) > 16384:
-                print("image-run: logs exceed 16 KiB", file=sys.stderr)
-                return code
-            for key in logs:
-                if env[key]:
-                    raw = raw.replace(os.fsencode(env[key]), b"[redacted]")
-            print(raw.decode(errors="replace"), file=sys.stderr)
-        return code
 
 
 def wait_ready(
@@ -125,7 +127,7 @@ def report(stage: str, error: BaseException | None = None) -> None:
     print(f"image-run: {stage} {reason}", file=sys.stderr)
 
 
-ERRORS = (OSError, subprocess.SubprocessError, KeyboardInterrupt, OverflowError)
+ERRORS = (OSError, subprocess.SubprocessError, KeyboardInterrupt, OverflowError, ValueError)
 
 
 def lifecycle(
@@ -208,18 +210,19 @@ def run(root: Path, engine: str, timeout: int) -> int:
             return execute(root, args, limit, env, config.env)
         if args == cleanup:
             return execute(root, args, limit, env)
-        return execute(root, args, limit, env, cancelled=lambda: interrupted)
+        return execute(root, args, limit, env, canceled=lambda: interrupted)
 
     def probe(args: list[str], limit: float) -> int:
-        return execute(root, args, limit, probe_env, cancelled=lambda: interrupted)
+        return execute(root, args, limit, probe_env, canceled=lambda: interrupted)
 
     if config.compose:
         try:
-            if runner([engine, "compose", "version"], timeout):
-                raise ValueError(f"Install a Compose provider for {engine}")
+            missing = runner([engine, "compose", "version"], timeout)
         except ERRORS as error:
             report("Compose version check", error)
             return 2
+        if missing:
+            raise ValueError(f"Install a Compose provider for {engine}")
     with ExitStack() as stack:
         if current_thread() is main_thread():
             for sig in (signal.SIGTERM, signal.SIGINT):
