@@ -26,6 +26,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "commit.gpgsign", "false")
     git(tmp_path, "config", "user.name", "Test")
     git(tmp_path, "config", "user.email", "test@example.org")
     (tmp_path / ".github").mkdir()
@@ -116,6 +117,22 @@ def test_unknown_path_and_local_map(repo: Path) -> None:
     )
     assert selector.load_map(repo)["docs"] == ["unknown", "docs/**"]
     expect(repo, '["docs", "other"]\n', "--base", "HEAD~")
+
+
+@pytest.mark.parametrize("branch", ["feat/x", "release-me/other"])
+def test_same_repository_non_release_pr(repo: Path, branch: str) -> None:
+    expect(
+        repo,
+        "[]\n",
+        "--base",
+        "HEAD",
+        "--head-ref",
+        branch,
+        "--repository",
+        "a/b",
+        "--head-repository",
+        "a/b",
+    )
 
 
 def test_events_and_output(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
