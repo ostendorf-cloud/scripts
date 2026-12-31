@@ -479,3 +479,45 @@ if 'import {{spawn}}' in sys.argv[-1]:
         assert (active.parent / "navigation.json").is_file()
         with pytest.raises(ProcessLookupError):
             os.killpg(pid, 0)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Adapter test needs Node")
+def test_private_browser_pipe(pair: lh.Pair, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = pair.directory
+    modules = root / "node_modules"
+    client = modules / "puppeteer-core"
+    (client / "internal/node").mkdir(parents=True)
+    (modules / "lighthouse").mkdir()
+    (modules / "lighthouse/index.js").write_text("", encoding="utf-8")
+    (client / "internal/node/PipeTransport.js").write_text(
+        "exports.PipeTransport = class { constructor(tx, rx) { this.tx = tx; this.rx = rx; } };",
+        encoding="utf-8",
+    )
+    (client / "index.js").write_text(
+        """
+exports.connect = async ({transport}) => {
+  transport.tx.write('ping');
+  const [data] = await require('node:events').once(transport.rx, 'data');
+  require('node:fs').writeFileSync('reply', data);
+  throw Error('stop before audit');
+};
+""",
+        encoding="utf-8",
+    )
+    chrome = root / "chrome"
+    chrome.write_text(
+        f"""#!{sys.executable}
+import os, sys
+flags = [arg for arg in sys.argv if arg.startswith('--remote-debugging')]
+assert flags == ['--remote-debugging-pipe']
+assert os.getpgrp() == os.getppid()
+assert os.read(3, 4) == b'ping'
+os.write(4, b'pong')
+""",
+        encoding="utf-8",
+    )
+    chrome.chmod(0o700)
+    monkeypatch.setenv("CHROME_PATH", str(chrome))
+    monkeypatch.setattr(lh, "TIMEOUT", 5)
+    assert not lh.collect(root, replace(pair, page=replace(pair.page, signed_in=True)))
+    assert (root / "reply").read_bytes() == b"pong"

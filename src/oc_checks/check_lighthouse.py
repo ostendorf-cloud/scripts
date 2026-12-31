@@ -90,17 +90,19 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {writeFileSync, readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
-import {createInterface} from 'node:readline';
 import {pathToFileURL} from 'node:url';
 
 const {origin, page, profile, cookies, dir, storage} = JSON.parse(readFileSync(0, 'utf8'));
 const lighthouse = import.meta.resolve('lighthouse');
 const {navigation, snapshot, desktopConfig} = await import(lighthouse);
-const client = createRequire(lighthouse).resolve('puppeteer-core');
+const resolve = createRequire(lighthouse).resolve;
+const client = resolve('puppeteer-core');
+const pipe = resolve('puppeteer-core/internal/node/PipeTransport.js');
+const {PipeTransport} = await import(pathToFileURL(pipe));
 const {default: puppeteer} = await import(pathToFileURL(client));
 
 const args = [
-  '--headless', '--remote-debugging-port=0', '--user-data-dir=' + storage,
+  '--headless', '--remote-debugging-pipe', '--user-data-dir=' + storage,
   '--disable-background-networking', '--no-first-run', '--disable-dev-shm-usage',
 ];
 if (page.signed_in) {
@@ -116,17 +118,12 @@ if (page.signed_in) {
     + AUDIT
     + r"""
 // A detached browser would escape Python's process group on timeout.
-const chrome = spawn(process.env.CHROME_PATH, args, {stdio: ['ignore', 'ignore', 'pipe']});
+const chrome = spawn(process.env.CHROME_PATH, args, {
+  stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
+});
 try {
-  let endpoint;
-  for await (const line of createInterface({input: chrome.stderr})) {
-    if (line.startsWith('DevTools listening on ')) {
-      endpoint = line.split(' ').pop();
-      break;
-    }
-  }
-  chrome.stderr.resume();
-  const browser = await puppeteer.connect({browserWSEndpoint: endpoint});
+  const transport = new PipeTransport(chrome.stdio[3], chrome.stdio[4]);
+  const browser = await puppeteer.connect({transport});
   await audit(await browser.newPage());
   await browser.close();
 } finally {
@@ -447,7 +444,8 @@ def run(root: Path, origins: list[str], states: list[str]) -> int:
                 "--input-type=module",
                 "-e",
                 "import {createRequire} from 'node:module';"
-                "createRequire(import.meta.resolve('lighthouse')).resolve('puppeteer-core')",
+                "const resolve = createRequire(import.meta.resolve('lighthouse')).resolve;"
+                "resolve('puppeteer-core');resolve('puppeteer-core/internal/node/PipeTransport.js')",
             ],
             cwd=root,
             stdout=subprocess.DEVNULL,
