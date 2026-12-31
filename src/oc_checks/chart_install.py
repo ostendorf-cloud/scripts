@@ -59,20 +59,45 @@ def valid_image(ref: str) -> bool:
     )
 
 
-def validate_chart_tree(root: Path, chart: Path) -> None:
+def validate_chart_tree(
+    root: Path, chart: Path, timeout: int, clock: Callable[[], float] = time.monotonic
+) -> None:
+    deadline = clock() + timeout
+
+    def check_time() -> None:
+        if clock() >= deadline:
+            raise ValueError("chart validation timed out")
+
+    active: set[Path] = set()
+    validated: set[Path] = set()
     try:
         chart = chart.resolve(strict=True)
         if not chart.is_relative_to(root):
             raise ValueError("use a chart inside the repository")
-        pending = [(chart, {chart})]
+        pending = [(chart, False)]
         while pending:
-            directory, ancestors = pending.pop()
-            for entry in directory.iterdir():
-                target = entry.resolve(strict=True) if entry.is_symlink() else entry
-                if not target.is_relative_to(root) or target in ancestors:
-                    raise ValueError("use chart paths inside the repository without cycles")
-                if target.is_dir():
-                    pending.append((target, ancestors | {target}))
+            check_time()
+            directory, leaving = pending.pop()
+            if leaving:
+                active.remove(directory)
+                validated.add(directory)
+                continue
+            if directory in validated:
+                continue
+            if directory in active:
+                raise ValueError("use chart paths inside the repository without cycles")
+            active.add(directory)
+            pending.append((directory, True))
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    check_time()
+                    target = Path(entry.path)
+                    if entry.is_symlink():
+                        target = target.resolve(strict=True)
+                        if not target.is_relative_to(root):
+                            raise ValueError("use chart paths inside the repository without cycles")
+                    if target.is_dir():
+                        pending.append((target, False))
     except OSError:
         raise ValueError("check chart paths and permissions") from None
 
@@ -94,12 +119,12 @@ def parse(root: Path, args: argparse.Namespace) -> Plan:
     if not chart.is_relative_to(root) or not (chart / "Chart.yaml").is_file():
         raise ValueError("expected a repository chart with Chart.yaml")
     local(str(chart / "Chart.yaml"))
-    validate_chart_tree(root, chart)
     for name, limit in [(args.release, 53), (args.namespace, 63)]:
         if len(name) > limit or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", name):
             raise ValueError("use lowercase DNS labels for release and namespace")
     if not 0 < args.timeout <= 2147483647:
         raise ValueError("timeout must be positive seconds")
+    validate_chart_tree(root, chart, args.timeout)
     if any(not valid_image(ref) for ref in args.image):
         raise ValueError("use local image references")
     plan = Plan(
@@ -289,7 +314,7 @@ class Cluster:
         if p.setup:
             self.call("setup", [str(p.setup)])
             try:
-                validate_chart_tree(p.root, p.chart)
+                validate_chart_tree(p.root, p.chart, p.timeout, self.clock)
             except ValueError as error:
                 raise StageError(str(error)) from error
         self.call("Helm install", helm(p))

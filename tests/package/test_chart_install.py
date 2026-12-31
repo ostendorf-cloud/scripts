@@ -300,3 +300,36 @@ def test_setup_changes_chart(tmp_path: Path) -> None:
     assert all(cmd[0] != "helm" for cmd in fake.commands)
     assert fake.commands[-1][1] == "rm"
     assert not fake.config.parent.exists()
+
+
+def test_chart_aliases_and_cycles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    for alias in ("first", "second"):
+        (tmp_path / alias).symlink_to(shared)
+    scans = Mock(wraps=os.scandir)
+    monkeypatch.setattr(os, "scandir", scans)
+    chart.validate_chart_tree(tmp_path, tmp_path, 300)
+    assert [call.args[0] for call in scans.call_args_list] == [tmp_path, shared]
+
+    (shared / "back").symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="cycles"):
+        chart.validate_chart_tree(tmp_path, tmp_path, 300)
+
+
+def test_chart_validation_timeout_after_setup(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = Engine()
+    plan = chart.Plan(tmp_path, "docker", tmp_path, "example", "demo", setup=Path("setup"))
+
+    def clock() -> float:
+        if fake.commands and fake.commands[-1] == ["setup"]:
+            fake.sleep(plan.timeout)
+        return fake.now
+
+    assert chart.run(plan, fake, clock, fake.sleep) == 1
+    assert "chart validation timed out" in capsys.readouterr().err
+    assert all(cmd[0] != "helm" for cmd in fake.commands)
+    assert fake.commands[-1][1] == "rm"
+    assert not fake.config.parent.exists()
