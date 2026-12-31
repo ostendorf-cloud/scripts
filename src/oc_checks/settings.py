@@ -103,12 +103,14 @@ class Page:
     signed_in: bool
     visible: str | None
     open: str | None
+    performance: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class Lighthouse:
     profiles: dict[str, dict[str, int]]
     pages: dict[str, Page]
+    workers: int = 2
 
 
 def safe_name(value: object) -> str:
@@ -128,7 +130,7 @@ def local_path(value: object) -> str:
     return value
 
 
-def parse_page(data: object) -> Page:
+def parse_page(data: object, name: str) -> Page:
     if not isinstance(data, dict) or data.keys() - Page.__annotations__.keys():
         raise ValueError("Unknown Lighthouse page setting")
     path = local_path(data.get("path"))
@@ -140,6 +142,15 @@ def parse_page(data: object) -> Page:
             raise ValueError(f"{key} needs a CSS selector")
     if "open" in data and "visible" not in data:
         raise ValueError("open requires visible")
+    performance = data.get("performance", {})
+    setting = f"lighthouse.pages.{name}.performance"
+    if not isinstance(performance, dict):
+        raise ValueError(f"{setting} must be a table with optional phone and desktop keys")
+    for profile, floor in performance.items():
+        if profile not in ("phone", "desktop"):
+            raise ValueError(f"{setting} only accepts phone and desktop, got {profile!r}")
+        if type(floor) is not int or not 0 <= floor <= 100:
+            raise ValueError(f"{setting}.{profile} must be an integer from 0 to 100")
     return Page(
         safe_name(data.get("origin")),
         path,
@@ -148,16 +159,23 @@ def parse_page(data: object) -> Page:
         data.get("signed_in", False),
         data.get("visible"),
         data.get("open"),
+        performance,
     )
 
 
 def parse_lighthouse(data: object) -> Lighthouse:
-    if not isinstance(data, dict) or data.keys() != {"phone", "desktop", "pages"}:
+    required_keys = {"phone", "desktop", "pages"}
+    if not isinstance(data, dict) or not required_keys <= data.keys() <= required_keys | {
+        "workers"
+    }:
         raise ValueError("Lighthouse requires phone, desktop and pages")
+    workers = data.get("workers", 2)
+    if type(workers) is not int or workers not in (1, 2):
+        raise ValueError("lighthouse.workers must be the integer 1 or 2")
     entries = data["pages"]
     if not isinstance(entries, dict) or not entries:
         raise ValueError("Lighthouse needs at least one page")
-    pages = {safe_name(name): parse_page(entry) for name, entry in entries.items()}
+    pages = {safe_name(name): parse_page(entry, name) for name, entry in entries.items()}
     if len({name.lower() for name in pages}) != len(pages):
         raise ValueError("Duplicate Lighthouse page")
     required = {"performance", "accessibility", "best-practices"}
@@ -173,7 +191,7 @@ def parse_lighthouse(data: object) -> Lighthouse:
         ):
             raise ValueError(f"Invalid or missing {name} Lighthouse floors")
         profiles[name] = floors
-    return Lighthouse(profiles, pages)
+    return Lighthouse(profiles, pages, workers)
 
 
 @dataclass(frozen=True)

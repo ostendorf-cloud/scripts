@@ -73,6 +73,26 @@ def test_bad_floors(floor: object) -> None:
         config({"p": PAGE}, FLOORS | {"performance": floor})
 
 
+@pytest.mark.parametrize("value", [True, False, "80", 80.0, -1, 101])
+def test_bad_page_floor(value: object) -> None:
+    with pytest.raises(ValueError, match=r"docs\.performance\.desktop.*integer.*0 to 100"):
+        config({"docs": PAGE | {"performance": {"desktop": value}}})
+
+
+@pytest.mark.parametrize("value", [75, [], {"tablet": 75}])
+def test_bad_performance_table(value: object) -> None:
+    with pytest.raises(ValueError, match=r"docs\.performance.*phone.*desktop"):
+        config({"docs": PAGE | {"performance": value}})
+
+
+@pytest.mark.parametrize("workers", [0, 3, True, False, "1", 2.0])
+def test_bad_workers(workers: object) -> None:
+    with pytest.raises(ValueError, match=r"lighthouse\.workers.*integer.*1 or 2"):
+        settings.parse_lighthouse(
+            {"pages": {"docs": PAGE}, "phone": FLOORS, "desktop": FLOORS, "workers": workers}
+        )
+
+
 def test_profiles() -> None:
     floors = {"performance": 0, "accessibility": 100, "best-practices": 50}
     assert not config({"p": PAGE}, floors).pages["p"].seo
@@ -137,7 +157,7 @@ def test_bad_state(tmp_path: Path, data: object) -> None:
 
 @pytest.fixture
 def pair(tmp_path: Path) -> lh.Pair:
-    return lh.Pair("docs", "phone", settings.parse_page(PAGE), FLOORS, URL, [], tmp_path)
+    return lh.Pair("docs", "phone", settings.parse_page(PAGE, "docs"), FLOORS, URL, [], tmp_path)
 
 
 def report(mode: str = "navigation", score: object = 0.8, dom: float = 1) -> dict[str, object]:
@@ -267,22 +287,90 @@ def test_timeout_cleanup(pair: lh.Pair, monkeypatch: pytest.MonkeyPatch) -> None
     assert not Path(json.loads(process.communicate.call_args.args[0])["storage"]).exists()
 
 
-def test_matrix_and_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pages = {"public": PAGE, "detail": PAGE | {"signed_in": True, "visible": "dialog"}}
-    state = tmp_path / "state"
-    state.write_text(json.dumps({"origins": [], "cookies": [COOKIE]}), encoding="utf-8")
+@pytest.fixture
+def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CHROME_PATH", sys.executable)
     monkeypatch.setattr(shutil, "which", Mock(return_value="node"))
     monkeypatch.setattr(subprocess, "run", Mock(return_value=Mock(returncode=0)))
     monkeypatch.setattr(tempfile, "mkdtemp", Mock(return_value=str(tmp_path)))
-    seen = []
-    gate = threading.Barrier(2, timeout=5)
+
+
+@pytest.mark.usefixtures("runner")
+def test_page_performance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pages = {
+        "docs": PAGE | {"performance": {"phone": 75}},
+        "limits": PAGE | {"performance": {"phone": 0, "desktop": 100}},
+        "empty": PAGE | {"performance": {}},
+        "shared": PAGE,
+    }
+    lighthouse = config(pages)
 
     def collect(root: Path, job: lh.Pair) -> bool:
-        seen.append((job.name, job.profile))
+        score = 0.78 if job.profile == "phone" else 0.8
+        if job.name == "limits":
+            score = 0.0 if job.profile == "phone" else 0.99
+        data = report(score=score)
+        if job.profile == "desktop":
+            data["configSettings"] = {"formFactor": "desktop", "disableStorageReset": False}
+        save(job.directory, data)
+        return True
+
+    monkeypatch.setattr(lh, "collect", collect)
+    with settings.current.set(settings.Settings(lighthouse=lighthouse)):
+        assert lh.run(tmp_path, ["site=" + URL], []) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert "docs/phone/navigation performance 0.78 floor 0.75" in lines
+    assert "docs/desktop/navigation performance 0.8 floor 0.8" in lines
+    assert "limits/phone/navigation performance 0.0 floor 0.0" in lines
+    assert "limits/desktop/navigation performance 0.99 floor 1.0" in lines
+    assert "shared/phone/navigation performance 0.78 floor 0.8" in lines
+    assert "empty/phone/navigation performance 0.78 floor 0.8" in lines
+    assert sorted(line for line in lines if line.endswith("navigation failed")) == [
+        "empty/phone/navigation failed",
+        "limits/desktop/navigation failed",
+        "shared/phone/navigation failed",
+    ]
+    assert "5/8 passed" in lines
+    assert all(floors["performance"] == 80 for floors in lighthouse.profiles.values())
+
+
+@pytest.mark.usefixtures("runner")
+@pytest.mark.parametrize(
+    ("options", "expected"), [({}, 2), ({"workers": 1}, 1), ({"workers": 2}, 2)]
+)
+def test_matrix_and_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: dict[str, int], expected: int
+) -> None:
+    pages = {"public": PAGE, "detail": PAGE | {"signed_in": True, "visible": "dialog"}}
+    state = tmp_path / "state"
+    state.write_text(json.dumps({"origins": [], "cookies": [COOKIE]}), encoding="utf-8")
+    lighthouse = settings.parse_lighthouse(
+        {"pages": pages, "phone": FLOORS, "desktop": FLOORS, **options}
+    )
+    seen = []
+    gate = threading.Barrier(2, timeout=5) if expected == 2 else None
+    lock = threading.Lock()
+    overlap = threading.Event()
+    active = peak = 0
+
+    def collect(root: Path, job: lh.Pair) -> bool:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            if active > 1:
+                overlap.set()
+        if gate:
+            gate.wait()
+        elif job.name == "public" and job.profile == "phone":
+            overlap.wait(timeout=0.2)
+        with lock:
+            active -= 1
+            seen.append((job.name, job.profile))
         assert job.cookies == ([COOKIE] if job.page.signed_in else [])
         assert root == tmp_path
-        gate.wait()
         if job.name == "detail" and job.profile == "desktop":
             return True
         data = report()
@@ -294,9 +382,9 @@ def test_matrix_and_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         return True
 
     monkeypatch.setattr(lh, "collect", collect)
-    assert lh.WORKERS == 2
-    with settings.current.set(settings.Settings(lighthouse=config(pages))):
+    with settings.current.set(settings.Settings(lighthouse=lighthouse)):
         assert lh.run(tmp_path, ["site=" + URL], ["site=" + str(state)]) == 1
+    assert peak == expected
     assert sorted(seen) == [(p, f) for p in ("detail", "public") for f in ("desktop", "phone")]
     assert len(list(tmp_path.glob("*/*/navigation.json"))) == 3
 
