@@ -20,6 +20,7 @@ tasks:
       - check:commit-signoff
       - check:commit-subjects
       - check:gitignore
+      - check:image-run
       - check:license-headers
       - check:license-spdx
       - check:renovate-config
@@ -61,6 +62,11 @@ tasks:
     desc: The .gitignore matches the stacks of its managed region
     cmds:
       - gitignore-sync check
+
+  check:image-run:
+    desc: Check local container and Compose runs with Docker
+    cmds:
+      - uv run --locked python scripts/check_image_run.py
 
   check:license-headers:
     desc: Every source file starts with an SPDX line. The file set is src/oc_checks/license_files.py

@@ -29,6 +29,9 @@
   "gitignore": [
     ".gitignore"
   ],
+  "image-run": [
+    "scripts/check_image_run.py"
+  ],
   "license-headers": [
     "**"
   ],
