@@ -148,7 +148,7 @@ def parse_page(data: object, name: str) -> Page:
         raise ValueError(f"{setting} must be a table with optional phone and desktop keys")
     for profile, floor in performance.items():
         if profile not in ("phone", "desktop"):
-            raise ValueError(f"{setting} only accepts phone and desktop, got {profile}")
+            raise ValueError(f"{setting} only accepts phone and desktop, got {profile!r}")
         if type(floor) is not int or not 0 <= floor <= 100:
             raise ValueError(f"{setting}.{profile} must be an integer from 0 to 100")
     return Page(

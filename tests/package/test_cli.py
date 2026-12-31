@@ -345,6 +345,11 @@ def test_lighthouse_inputs(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         ("1", "{phone=75, desktop=85}", ""),
         ("3", "{}", "lighthouse.workers"),
         ("2", "{phone=true}", "lighthouse.pages.docs.performance.phone"),
+        (
+            "2",
+            r'{"bad\nprofile" = 75}',
+            r"lighthouse.pages.docs.performance only accepts phone and desktop, got 'bad\nprofile'",
+        ),
     ],
 )
 def test_lighthouse_settings(
@@ -375,7 +380,8 @@ def test_lighthouse_settings(
     status = main(["lighthouse", "--origin", "site=http://localhost:42519"])
     if error:
         assert status == 2
-        assert error in capsys.readouterr().err
+        (message,) = capsys.readouterr().err.splitlines()
+        assert error in message
         run.assert_not_called()
     else:
         assert status == 0
