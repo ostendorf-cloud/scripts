@@ -25,7 +25,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The selector reads .github/affected-checks*.json, see the script.
   affected:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -38,10 +37,10 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          install_args: python
+          install_args: python uv
       - id: affected
         run: >-
-          python scripts/affected_checks.py --base "$BASE" --head "$HEAD" --event "$EVENT"
+          uv run --locked oc-checks affected-checks --base "$BASE" --head "$HEAD" --event "$EVENT"
           --repository "$REPOSITORY" --head-ref="$HEAD_REF"
           --head-repository="$HEAD_REPOSITORY"
         env:

@@ -1,37 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Lists the checks that a change can affect, for the first job of the check workflow.
-
-Usage:
-    python scripts/affected_checks.py --base <sha> --head <sha> --event <name>
-        [--repository <owner/name>] [--head-ref <branch>] [--head-repository <owner/name>]
-
-The map from a check to the paths that affect it is in the files .github/affected-checks*.json:
-an object whose keys are check names and whose values are lists of path globs. `**` matches
-across directories, `*` within one. A glob that starts with `!` takes files out again, so
-["**", "!docs/**"] means every file but those of docs. A key `always` lists paths that affect
-every check, such as the Taskfile.
-
-The result is a JSON list of check names, printed and, when GITHUB_OUTPUT is set, written as
-`checks=<list>`. Every check runs on any event but a pull request, and when the changed files
-cannot be read. The release pull request runs every check too: its branch is that of release-me,
-release-me/main, and lies in the repository itself, not in a fork. Exits 1 when a map cannot be
-read, 2 for wrong usage.
-"""
-
-from __future__ import annotations
-
-import argparse
 import json
 import os
 import re
 import subprocess
-import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
 ALWAYS = "always"
-# The branch of the release pull request, which release-me opens.
 RELEASE_BRANCH = "release-me/main"
 
 
@@ -78,7 +53,7 @@ def load_map(root: Path) -> dict[str, list[str]]:
     for file in files:
         try:
             data = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
+        except (OSError, ValueError, RecursionError) as error:
             raise MapError(f"{file.name}: {error}") from error
         if not isinstance(data, dict) or not all(
             isinstance(v, list) and all(isinstance(p, str) for p in v) for v in data.values()
@@ -100,10 +75,27 @@ def affected(checks: Mapping[str, list[str]], changed: Sequence[str] | None) -> 
     return [n for n in names if any(matches(path, checks[n]) for path in changed)]
 
 
+def resolve_commit(root: Path, revision: str) -> str | None:
+    if not revision or revision.startswith("-"):
+        return None
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"],
+        cwd=root,
+        capture_output=True,
+    )
+    if result.returncode:
+        return None
+    return result.stdout.strip().decode("ascii")
+
+
 def changed_files(root: Path, base: str, head: str) -> list[str] | None:
     """Returns the files that differ between base and head, or None when git cannot say."""
+    start = resolve_commit(root, base)
+    end = resolve_commit(root, head)
+    if start is None or end is None:
+        return None
     result = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}"],
+        ["git", "diff", "--name-only", "--no-renames", "-z", f"{start}...{end}", "--"],
         cwd=root,
         capture_output=True,
     )
@@ -122,39 +114,3 @@ def is_release_pull_request(
         and head_repository != ""
         and head_repository == repository
     )
-
-
-def main(argv: Sequence[str], root: Path = ROOT) -> int:
-    parser = argparse.ArgumentParser(prog="affected_checks.py", exit_on_error=False)
-    parser.add_argument("--base", default="")
-    parser.add_argument("--head", default="HEAD")
-    parser.add_argument("--event", default="pull_request")
-    parser.add_argument("--repository", default="")
-    parser.add_argument("--head-ref", default="")
-    parser.add_argument("--head-repository", default="")
-    try:
-        args = parser.parse_args(argv)
-    except argparse.ArgumentError, SystemExit:
-        return 2
-    try:
-        checks = load_map(root)
-    except MapError as error:
-        print(f"affected checks: {error}", file=sys.stderr)
-        return 1
-    changed = None
-    if is_release_pull_request(args.event, args.head_ref, args.head_repository, args.repository):
-        print("affected checks: every check runs: the release pull request", file=sys.stderr)
-    elif args.event == "pull_request" and args.base:
-        changed = changed_files(root, args.base, args.head)
-    names = affected(checks, changed)
-    text = json.dumps(names)
-    print(text)
-    output = os.environ.get("GITHUB_OUTPUT")
-    if output:
-        with Path(output).open("a", encoding="utf-8") as handle:
-            handle.write(f"checks={text}\n")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))

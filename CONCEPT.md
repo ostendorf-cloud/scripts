@@ -10,11 +10,11 @@ Contributors check a message before Git records it. Maintainers pin a release an
 
 ## What it does
 
-The command reads the caller's Git checkout and its optional `checks.toml`. It checks commit messages and sign-offs, GitHub signature verdicts, license headers, spelling, wording and Lighthouse scores for local pages. Only the header fixer changes source files. Lighthouse saves reports outside the checkout.
+The command reads the caller's Git checkout and its optional `checks.toml`. It selects CI jobs by matching changed paths against the repository’s maps. It checks commit messages and sign-offs, GitHub signature verdicts, license headers, spelling, wording and Lighthouse scores for local pages. Only the header fixer changes source files. Lighthouse saves reports outside the checkout.
 
 ## What it does not do
 
-The command does not select CI jobs, install hooks, sign commits or publish releases for a project. The caller starts and stops sites and provides isolated test data because each project controls its own fixtures and sign-in. Dictionary matches cannot judge a word in context. License checks recognize the opening lines and selected clauses. They cannot detect every edit to a license.
+The command does not install hooks, sign commits or publish releases for a project. The caller starts and stops sites and provides isolated test data because each project controls its own fixtures and sign-in. Dictionary matches cannot judge a word in context. License checks recognize the opening lines and selected clauses. They cannot detect every edit to a license.
 
 ## Basics
 
