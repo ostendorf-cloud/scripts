@@ -776,15 +776,17 @@ def test_no_raw_helm_flags(capsys: pytest.CaptureFixture[str]) -> None:
     assert "private-value" not in capsys.readouterr().err
 
 
-def test_default_plugin_alias(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("relative", [".", "unittest", "unittest/nested"])
+def test_default_plugin_alias(repo: Path, monkeypatch: pytest.MonkeyPatch, relative: str) -> None:
     directory = repo / ".tmp/helm-plugins"
-    plugin = directory / "unittest"
+    default = directory / relative
+    plugin = default / "unittest"
     plugin.mkdir(parents=True)
     manifest = plugin / "plugin.yaml"
     manifest.write_bytes(b"user plugin")
     home = repo / "data"
     home.mkdir()
-    (home / "plugins").symlink_to(directory)
+    (home / "plugins").symlink_to(default)
     monkeypatch.setenv("HELM_DATA_HOME", str(home))
     monkeypatch.setenv("HELM_PLUGINS", str(directory))
     install = Mock()

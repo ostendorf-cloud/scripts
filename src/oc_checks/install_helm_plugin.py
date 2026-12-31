@@ -55,13 +55,17 @@ def destination(root: Path) -> Path:
         defaults.append(Path(data) / "helm")
     if home := os.environ.get("HELM_DATA_HOME"):
         defaults.append(Path(home))
+    plugin_dirs = ((base / "plugins").resolve() for base in defaults)
     if (
         not raw
         or len(work.parts) < 2
         or work.parts[0] not in {".tmp", ".task"}
         or ".." in work.parts
         or path.resolve() != path
-        or any(path.is_relative_to((base / "plugins").resolve()) for base in defaults)
+        or any(
+            path.is_relative_to(default) or default.is_relative_to(path / NAME)
+            for default in plugin_dirs
+        )
         or (path.exists() and not path.is_dir())
     ):
         raise ValueError("set HELM_PLUGINS to a dedicated directory under .tmp or .task")
