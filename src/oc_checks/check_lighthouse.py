@@ -47,7 +47,7 @@ async function audit(tab) {
     config: profile === 'desktop' ? desktopConfig : undefined,
   };
   let documents = 0;
-  tab.on('framenavigated', frame => {
+  tab.on('framenavigatednewdocument', frame => {
     // Lighthouse prepares about:blank before the first committed document.
     if (frame === tab.mainFrame() && (documents || frame.url() !== 'about:blank')) documents++;
   });

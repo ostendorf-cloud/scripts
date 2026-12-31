@@ -371,14 +371,21 @@ const origin = 'http://localhost';
 const page = {path:'/start', final:'/end', open:'button', visible:'dialog'};
 const profile = 'phone', dir = '.';
 const frame = {url: () => origin + page.final};
-let navigate, reload, transparent, revealed, snapshots;
+import {EventEmitter} from 'node:events';
+let mode, transparent, revealed, snapshots;
+function commit(tab) {
+  tab.emit('framenavigated', frame);
+  tab.emit('framenavigatednewdocument', frame);
+}
 const writeFileSync = () => {};
 const result = {report:['',''], lhr:{finalDisplayedUrl:frame.url()}};
 async function navigation(tab, url, options) {
   assert.ok(options.flags.skipAudits.includes('bf-cache'));
-  navigate({url: () => 'about:blank'});
-  navigate(frame);
-  if (reload) navigate(frame);
+  assert.equal(url, origin + page.path);
+  tab.emit('framenavigatednewdocument', {url: () => 'about:blank'});
+  commit(tab);
+  if (mode === 'history') tab.emit('framenavigated', frame);
+  if (mode === 'reload') commit(tab);
   return result;
 }
 async function snapshot() {
@@ -390,8 +397,7 @@ globalThis.document = {querySelector: selector => ({
   checkVisibility: options => selector === 'button' || !options.checkOpacity || revealed,
   getBoundingClientRect: () => ({width:10, height:10}),
 })};
-const tab = {
-  on(event, handler) {if (event === 'framenavigated') navigate = handler},
+const methods = {
   mainFrame: () => frame, url: frame.url, click() {},
   waitForFunction(predicate, options, selector) {
     assert.equal(options.timeout, 5000);
@@ -400,15 +406,16 @@ const tab = {
   },
   evaluate: (fn, selector) => fn(selector),
 };
-for (const mode of ['reload', 'transparent', 'delayed', 'fade']) {
-  reload = mode === 'reload';
+for (mode of ['history', 'reload', 'transparent', 'delayed', 'fade']) {
+  const tab = Object.assign(new EventEmitter(), methods);
+  const reload = mode === 'reload';
   transparent = mode === 'transparent';
   revealed = reload;
   snapshots = 0;
   if (mode === 'fade') page.open = null;
   if (reload || transparent) await assert.rejects(audit(tab));
   else await audit(tab);
-  assert.equal(snapshots, mode === 'delayed' ? 1 : 0);
+  assert.equal(snapshots, ['history', 'delayed'].includes(mode) ? 1 : 0);
 }
 """
     subprocess.run(["node", "--input-type=module", "-e", lh.AUDIT + script], check=True, timeout=10)
