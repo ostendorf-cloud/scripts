@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-import fcntl
 import hashlib
 import http.client
 import io
@@ -62,7 +61,7 @@ def destination(root: Path) -> Path:
         or work.parts[0] not in {".tmp", ".task"}
         or ".." in work.parts
         or path.resolve() != path
-        or any(path.is_relative_to(base.resolve() / "plugins") for base in defaults)
+        or any(path.is_relative_to((base / "plugins").resolve()) for base in defaults)
         or (path.exists() and not path.is_dir())
     ):
         raise ValueError("set HELM_PLUGINS to a dedicated directory under .tmp or .task")
@@ -141,6 +140,8 @@ def install(
     get: Callable[[str], bytes] = fetch,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
+    import fcntl
+
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:

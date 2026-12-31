@@ -758,3 +758,51 @@ def test_no_raw_helm_flags(capsys: pytest.CaptureFixture[str]) -> None:
         )
     assert result.value.code == 2
     assert "private-value" not in capsys.readouterr().err
+
+
+def test_default_plugin_alias(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    directory = repo / ".tmp/helm-plugins"
+    plugin = directory / "unittest"
+    plugin.mkdir(parents=True)
+    manifest = plugin / "plugin.yaml"
+    manifest.write_bytes(b"user plugin")
+    home = repo / "data"
+    home.mkdir()
+    (home / "plugins").symlink_to(directory)
+    monkeypatch.setenv("HELM_DATA_HOME", str(home))
+    monkeypatch.setenv("HELM_PLUGINS", str(directory))
+    install = Mock()
+    monkeypatch.setattr("oc_checks.install_helm_plugin.install", install)
+    assert main(["install-helm-plugin"]) == 2
+    install.assert_not_called()
+    assert manifest.read_bytes() == b"user plugin"
+
+
+def test_cli_without_fcntl(repo: Path) -> None:
+    (repo / "note.md").write_bytes(b"hello")
+    subprocess.run(["git", "add", "note.md"], cwd=repo, check=True)
+    script = """
+import platform
+import sys
+sys.modules["fcntl"] = None
+platform.system = lambda: "Windows"
+from oc_checks.cli import main
+sys.exit(main())
+"""
+    for arg, status in [
+        ("--help", 0),
+        ("--version", 0),
+        ("spelling", 0),
+        ("install-helm-plugin", 2),
+    ]:
+        result = subprocess.run(
+            [sys.executable, "-c", script, arg],
+            cwd=repo,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == status, result.stderr
+        assert b"Traceback" not in result.stderr
+        if status == 2:
+            assert b"Linux or macOS" in result.stderr
