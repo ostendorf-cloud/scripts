@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -250,6 +251,7 @@ def test_snapshot(pair: lh.Pair, case: str, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_timeout_cleanup(pair: lh.Pair, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(time, "monotonic", Mock(side_effect=[0, 0, lh.TIMEOUT]))
     process = Mock(pid=321)
     process.communicate.side_effect = subprocess.TimeoutExpired("node", lh.TIMEOUT)
     popen = Mock()
@@ -410,3 +412,63 @@ for (const mode of ['reload', 'transparent', 'delayed', 'fade']) {
 }
 """
     subprocess.run(["node", "--input-type=module", "-e", lh.AUDIT + script], check=True, timeout=10)
+
+
+def test_terminate_collection(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    floors = "performance=0, accessibility=0, best-practices=0"
+    (tmp_path / "checks.toml").write_text(
+        f"[lighthouse]\nphone={{{floors}}}\ndesktop={{{floors}}}\n"
+        '[lighthouse.pages.first]\norigin="site"\npath="/"\n'
+        '[lighthouse.pages.queued]\norigin="site"\npath="/next"\n',
+        encoding="utf-8",
+    )
+    node = tmp_path / "node"
+    node.write_text(
+        f"""#!{sys.executable}
+import json, os, sys, time
+from pathlib import Path
+if 'import {{spawn}}' in sys.argv[-1]:
+    job = json.load(sys.stdin)
+    directory = Path(job['dir'])
+    (directory / 'navigation.json').write_text('{{}}')
+    (directory / 'active').write_text(json.dumps([os.getpid(),job['storage']]))
+    time.sleep(20)
+""",
+        encoding="utf-8",
+    )
+    node.chmod(0o700)
+    env = os.environ | {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "CHROME_PATH": sys.executable,
+        "TMPDIR": str(tmp_path),
+    }
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "from oc_checks.cli import main; raise SystemExit(main())",
+            "lighthouse",
+            "--origin",
+            "site=" + URL,
+        ],
+        cwd=tmp_path,
+        env=env,
+    ) as process:
+        try:
+            deadline = time.monotonic() + 10
+            while len(list(tmp_path.glob("lighthouse-*/first/*/active"))) < 2:
+                assert process.poll() is None
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        finally:
+            process.terminate()
+        assert process.wait(timeout=5) == 1
+    (reports,) = tmp_path.glob("lighthouse-*")
+    assert not (reports / "queued").exists()
+    for active in reports.glob("first/*/active"):
+        pid, storage = json.loads(active.read_text(encoding="utf-8"))
+        assert not Path(storage).exists()
+        assert (active.parent / "navigation.json").is_file()
+        with pytest.raises(ProcessLookupError):
+            os.killpg(pid, 0)

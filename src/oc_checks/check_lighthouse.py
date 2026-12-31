@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -231,6 +231,14 @@ def read_state(path: Path, origin: str) -> list[dict[str, object]]:
     raise ValueError("Expected cookie-only Playwright state for the signed-in origin")
 
 
+@dataclass
+class Cancellation:
+    requested: bool = False
+
+    def request(self, signum: int, frame: object) -> None:
+        self.requested = True
+
+
 @dataclass(frozen=True)
 class Pair:
     name: str
@@ -240,6 +248,7 @@ class Pair:
     origin: str
     cookies: list[dict[str, object]]
     directory: Path
+    cancellation: Cancellation = field(default_factory=Cancellation)
 
 
 def collect(root: Path, pair: Pair) -> bool:
@@ -263,8 +272,19 @@ def collect(root: Path, pair: Pair) -> bool:
             stderr=subprocess.DEVNULL,
         ) as process:
             try:
-                process.communicate(payload.encode(), timeout=TIMEOUT)
-                return process.returncode == 0
+                deadline = time.monotonic() + TIMEOUT
+                data: bytes | None = payload.encode()
+                while not pair.cancellation.requested:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired("node", TIMEOUT)
+                    try:
+                        process.communicate(data, timeout=min(remaining, 0.25))
+                    except subprocess.TimeoutExpired:
+                        data = None
+                    else:
+                        return process.returncode == 0
+                return False
             finally:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
@@ -440,6 +460,7 @@ def run(root: Path, origins: list[str], states: list[str]) -> int:
         raise ValueError("Install Lighthouse and its Puppeteer client in the checkout")
     directory = Path(tempfile.mkdtemp(prefix="lighthouse-"))
     print(f"Lighthouse reports in {directory}", flush=True)
+    cancellation = Cancellation()
     pairs = [
         Pair(
             name,
@@ -449,11 +470,20 @@ def run(root: Path, origins: list[str], states: list[str]) -> int:
             urls[page.origin],
             page_cookies.get(name, []),
             directory / name / profile,
+            cancellation,
         )
         for name, page in config.pages.items()
         for profile, floors in config.profiles.items()
     ]
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        results = list(pool.map(lambda pair: audit(root, pair), pairs))
+    with contextlib.ExitStack() as stack:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            previous = signal.signal(sig, cancellation.request)
+            stack.callback(signal.signal, sig, previous)
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            results = list(
+                pool.map(lambda pair: not cancellation.requested and audit(root, pair), pairs)
+            )
+    if cancellation.requested:
+        return 1
     print(f"{sum(results)}/{len(pairs)} passed")
     return int(len(results) != len(pairs) or not all(results))
