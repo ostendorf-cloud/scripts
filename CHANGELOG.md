@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.4.0](https://github.com/ostendorf-cloud/scripts/compare/v0.3.0...v0.4.0) (2027-01-01)
+
+### Features
+
+- share chart install checks and Helm plugin setup ([#9](https://github.com/ostendorf-cloud/scripts/pull/9))
+
 ## [v0.3.0](https://github.com/ostendorf-cloud/scripts/compare/v0.2.0...v0.3.0) (2026-12-31)
 
 ### Features
