@@ -11,6 +11,9 @@
     "tests/**",
     "hooks/git/**"
   ],
+  "chart-install": [
+    "tests/fixtures/**"
+  ],
   "actions-lint": [
     ".github/workflows/**",
     ".github/actionlint.yaml"

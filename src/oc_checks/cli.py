@@ -7,9 +7,11 @@ import sys
 from collections.abc import Sequence
 from importlib.metadata import version
 from pathlib import Path
+from typing import Never
 
 from . import (
     affected_checks,
+    chart_install,
     check_commit_signatures,
     check_commits,
     check_license_headers,
@@ -19,6 +21,7 @@ from . import (
     check_wording,
     commit_msg,
     image_run,
+    install_helm_plugin,
     settings,
 )
 
@@ -44,8 +47,16 @@ def select_checks(root: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+class ChartParser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        super().error("Invalid chart or plugin arguments. See the command's --help.")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="oc-checks")
+    args_in = sys.argv[1:] if argv is None else argv
+    chart_command = bool(args_in and args_in[0] in {"chart-install", "install-helm-plugin"})
+    parser_type = ChartParser if chart_command else argparse.ArgumentParser
+    parser = parser_type(prog="oc-checks")
     parser.add_argument("--version", action="version", version=version("oc-checks"))
     commands = parser.add_subparsers(dest="command", required=True)
     selector = commands.add_parser("affected-checks", allow_abbrev=False)
@@ -77,6 +88,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     for name in checks:
         commands.add_parser(name)
+    commands.add_parser(
+        "install-helm-plugin",
+        help="Install pinned helm-unittest in HELM_PLUGINS",
+        description="Set HELM_PLUGINS to a directory under .tmp or .task in this checkout.",
+    )
+    chart = commands.add_parser(
+        "chart-install",
+        allow_abbrev=False,
+        help="Install a chart in a disposable privileged k3s container",
+    )
+    chart.add_argument("--engine", choices=("docker", "podman"), required=True)
+    for name in ("chart", "release", "namespace"):
+        chart.add_argument("--" + name, required=True)
+    for name in ("values", "image"):
+        chart.add_argument("--" + name, action="append", default=[])
+    for name in ("setup", "verify"):
+        chart.add_argument("--" + name, help="trusted repository executable")
+    chart.add_argument("--timeout", type=int, default=300, help="seconds per stage (default 300)")
+    chart.add_argument("--wait-for-jobs", action="store_true")
+    chart.add_argument("--rollback-on-failure", action="store_true")
     args = parser.parse_args(argv)
     try:
         root = Path(
@@ -89,6 +120,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return image_run.run(root, args.engine, args.timeout)
             if args.command == "lighthouse":
                 return check_lighthouse.run(root, args.origin, args.storage_state)
+            if args.command == "chart-install":
+                return chart_install.command(chart_install.parse(root, args))
+            if args.command == "install-helm-plugin":
+                return install_helm_plugin.run(root)
             if args.command == "commit-msg":
                 return commit_msg.main(["commit-msg", args.file])
             if args.command == "commit-signatures":

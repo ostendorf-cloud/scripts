@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+{{- if .Values.testEnabled }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: check
+      image: {{ .Values.image }}
+      command: ["sh", "-c", "test -n \"$SAMPLE\""]
+      envFrom:
+        - configMapRef:
+            name: sample
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+{{- end }}

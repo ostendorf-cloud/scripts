@@ -65,6 +65,8 @@ Run `mise exec -- oc-checks` followed by a command below. Use `--help` to list t
 | `license-headers` | Look for an SPDX line in the first five lines. Add missing headers only with `--fix`. |
 | `license-spdx` | Compare the identifier with the root `LICENSE` for Apache-2.0, Elastic-2.0 or MIT. |
 | `spelling` | Suggest American forms in text and identifiers. |
+| `chart-install` | Install a chart in a disposable k3s cluster. |
+| `install-helm-plugin` | Prepare helm-unittest for the caller. |
 | `wording` | Check Markdown, MDX and JSON or YAML locale values below `locales`, `lang` or `i18n`. |
 | `image-run` | Start a local container or Compose project, run your checks and remove the resources. |
 | `lighthouse` | Check local pages against phone and desktop score floors. |
@@ -72,6 +74,35 @@ Run `mise exec -- oc-checks` followed by a command below. Use `--help` to list t
 Both range commands take `--base REF` and `--head REF`. They skip merges and default to `origin/main..HEAD`. Without a default base they check all commits reachable from the head. Fetch missing explicit refs and use full history in CI. Git's merge and autosquash messages have subject exceptions.
 
 Exit 0 means success, including a signature check outside a PR. Exit 1 reports findings, an invalid range or an empty scan. Exit 2 reports incorrect usage, settings or missing evidence such as an unknown license or incomplete GitHub response. Read stderr for the affected file or commit.
+
+## ⛵ Chart checks
+
+Use a version that lists both commands in `oc-checks --help`. The two commands run only when you call them. Neither reads chart options from `checks.toml`.
+
+Use a trusted checkout on a disposable host. You need Docker or Podman with permission to run privileged Linux containers, Helm 4 and kubectl. Docker must support `save --platform`. The engine pulls the pinned k3s image. The cluster needs access to any images you omit from the import list.
+
+```sh
+mise exec -- oc-checks chart-install --engine docker --chart charts/example \
+  --release example --namespace demo --values ci/base.yaml --values ci/test.yaml \
+  --image example:local --timeout 300 --wait-for-jobs --rollback-on-failure \
+  --setup ci/setup.py --verify ci/verify.py
+```
+
+Supply the engine, chart directory with `Chart.yaml`, release and namespace. Use lowercase DNS labels for both names. Paths start in the caller's directory and must stay inside the checkout. The command starts a privileged k3s container with NetworkPolicy enabled and a loopback API port. It waits for the API and node, then imports each local `--image` in order. Podman adds `localhost/` to unqualified names. Build and tag the images first. Match the chart's image references to the imported names.
+
+The optional setup executable runs once before Helm. Helm creates the namespace if needed, applies repeated `--values` files in order and waits. The job and rollback flags apply only when present. After a successful install the optional verification executable runs once. Each executable runs from the Git root without arguments or a shell. Both inherit the environment with a private `KUBECONFIG`, `CHART_RELEASE` and `CHART_NAMESPACE`. They run with your host permissions. Keep child processes in the same process group. Generate test data locally. Keep services, probes, policy checks, upgrades, additional layouts and expected failures in your own tests.
+
+Each stage gets 300 seconds by default. Set `--timeout` to a positive whole number of seconds. A timeout or nonzero exit fails the check. On failure the command looks for status words in pod state, events and logs for workloads and Jobs. It discards raw output. It stops each process group and removes its labeled container, anonymous volumes and temporary files on exit. Cleanup errors also fail the check. Exit 2 means invalid input or missing prerequisites. Exit 1 means a failed check or installation. Exit 0 means success.
+
+### 🧩 Helm unit tests
+
+```sh
+export HELM_PLUGINS="$PWD/.tmp/helm-plugins"
+mise exec -- oc-checks install-helm-plugin
+mise exec -- helm unittest charts/example
+```
+
+Choose a dedicated directory below `.tmp` or `.task` in the repository. The installer refuses symlinks and user plugin directories. It supports Linux and macOS on amd64 and arm64. It locks the directory and reuses a complete matching helm-unittest installation offline. Otherwise it downloads the pinned archive from GitHub, checks SHA-256 and validates the files before replacing the plugin. Other plugins stay in place.
 
 ## 🪝 Hook and CI
 
@@ -82,7 +113,7 @@ Save this executable as `hooks/git/commit-msg` and run `git config core.hooksPat
 exec mise exec -- oc-checks commit-msg "$1"
 ```
 
-Local checks work offline after installation if your fixtures also work offline. The command `commit-signatures` on a GitHub `pull_request` needs the network. Give the job read access to contents and pull requests. Pass the workflow token as `GITHUB_TOKEN` to that step. Actions supplies the event name, event path, repository and API URL. The command accepts only `https://api.github.com`. It checks pages of 100 against the event head and count. Split requests above 250 commits. Transient errors get two retries after 2 and 4 seconds. If the head changed, check the newest run.
+Image checks work offline if your fixtures also work offline. Commit and text checks work offline after installation except for `commit-signatures` on a GitHub `pull_request`. Give the job read access to contents and pull requests. Pass the workflow token as `GITHUB_TOKEN` to that step. Actions supplies the event name, event path, repository and API URL. The command accepts only `https://api.github.com`. It checks pages of 100 against the event head and count. Split requests above 250 commits. Transient errors get two retries after 2 and 4 seconds. If the head changed, check the newest run.
 
 ## 🗂️ Affected checks
 

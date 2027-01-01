@@ -76,6 +76,9 @@ def main() -> int:
         command = root / "oc-checks"
         check_selectors(root, wheel, command)
         check_help([str(command)])
+        for launcher in (["uvx", "--from", str(wheel), "oc-checks"], [str(command)]):
+            for name in ("chart-install", "install-helm-plugin"):
+                subprocess.run([*launcher, name, "--help"], check=True, capture_output=True)
         result = subprocess.run([command, "--version"], capture_output=True, text=True, check=True)
         if (
             result.stdout.strip() != version

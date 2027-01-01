@@ -697,3 +697,178 @@ elif "down" in sys.argv:
     assert (repo / "cleanup").read_text(encoding="utf-8") == project
     assert (repo / "fallback").read_text(encoding="utf-8") == project
     assert os.environ["COMPOSE_PROJECT_NAME"] == "other"
+
+
+@pytest.mark.parametrize("command", ["chart-install", "install-helm-plugin"])
+def test_chart_help(command: str) -> None:
+    with pytest.raises(SystemExit) as result:
+        main([command, "--help"])
+    assert result.value.code == 0
+
+
+def test_chart_paths(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from oc_checks import chart_install
+
+    run = Mock(return_value=1)
+    monkeypatch.setattr(chart_install, "command", run)
+    monkeypatch.setattr(chart_install.shutil, "which", lambda _: "tool")
+    args = [
+        "chart-install",
+        "--engine",
+        "docker",
+        "--release",
+        "demo",
+        "--namespace",
+        "demo",
+        "--chart",
+        ".",
+    ]
+    assert main(args) == 2
+    Path("Chart.yaml").touch()
+    for extra in (
+        ["--timeout", "0"],
+        ["--values", "missing"],
+        ["--setup", "Chart.yaml"],
+        ["--verify", "../../outside"],
+        ["--image", "https://invalid"],
+        ["--image", "app:"],
+        ["--image", "app@@"],
+        ["--image", "app@sha256:abc"],
+        ["--image", "host:port/app"],
+        ["--image", "repo//app"],
+    ):
+        assert main(args + extra) == 2
+    run.assert_not_called()
+    assert (
+        main(
+            [
+                *args,
+                "--image",
+                "registry.example:5000/team/app:Test_1",
+                "--image",
+                "app@sha256:" + "a" * 64,
+            ]
+        )
+        == 1
+    )
+    assert run.call_args.args[0].root == repo
+    assert run.call_args.args[0].chart == Path.cwd()
+
+
+@pytest.mark.parametrize("target", ["file", "directory", "cycle"])
+def test_chart_links(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    from oc_checks import chart_install
+
+    run = Mock(return_value=0)
+    monkeypatch.setattr(chart_install, "command", run)
+    monkeypatch.setattr(chart_install.shutil, "which", lambda _: "tool")
+    Path("Chart.yaml").touch()
+    shared = repo / "shared"
+    shared.mkdir()
+    Path("templates").symlink_to(shared)
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "data").touch()
+    link = shared / "nested"
+    link.symlink_to({"file": outside / "data", "directory": outside, "cycle": shared}[target])
+    args = [
+        "chart-install",
+        "--engine",
+        "docker",
+        "--release",
+        "demo",
+        "--namespace",
+        "demo",
+        "--chart",
+        ".",
+    ]
+    assert main(args) == 2
+    run.assert_not_called()
+    link.unlink()
+    assert main(args) == 0
+
+
+def test_no_raw_helm_flags(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as result:
+        main(
+            [
+                "chart-install",
+                "--chart",
+                ".",
+                "--engine",
+                "docker",
+                "--release",
+                "demo",
+                "--namespace",
+                "demo",
+                "--set",
+                "private-value",
+            ]
+        )
+    assert result.value.code == 2
+    assert "private-value" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "relative", [".", "unittest", "unittest/nested", "UNITTEST", "UNITTEST/nested"]
+)
+def test_default_plugin_alias(repo: Path, monkeypatch: pytest.MonkeyPatch, relative: str) -> None:
+    directory = repo / ".tmp/helm-plugins"
+    default = directory / relative
+    plugin = default / "unittest"
+    plugin.mkdir(parents=True)
+    manifest = plugin / "plugin.yaml"
+    manifest.write_bytes(b"user plugin")
+    if relative.startswith("UNITTEST"):
+        stat = Path.stat
+
+        def case_insensitive_stat(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+            if path == directory / "unittest":
+                path = directory / "UNITTEST"
+            return stat(path, follow_symlinks=follow_symlinks)
+
+        monkeypatch.setattr(Path, "stat", case_insensitive_stat)
+    home = repo / "data"
+    home.mkdir()
+    (home / "plugins").symlink_to(default)
+    monkeypatch.setenv("HELM_DATA_HOME", str(home))
+    monkeypatch.setenv("HELM_PLUGINS", str(directory))
+    install = Mock()
+    monkeypatch.setattr("oc_checks.install_helm_plugin.install", install)
+    assert main(["install-helm-plugin"]) == 2
+    install.assert_not_called()
+    assert manifest.read_bytes() == b"user plugin"
+
+
+def test_cli_without_fcntl(repo: Path) -> None:
+    (repo / "note.md").write_bytes(b"hello")
+    subprocess.run(["git", "add", "note.md"], cwd=repo, check=True)
+    script = """
+import platform
+import sys
+sys.modules["fcntl"] = None
+platform.system = lambda: "Windows"
+from oc_checks.cli import main
+sys.exit(main())
+"""
+    for arg, status in [
+        ("--help", 0),
+        ("--version", 0),
+        ("spelling", 0),
+        ("install-helm-plugin", 2),
+    ]:
+        result = subprocess.run(
+            [sys.executable, "-c", script, arg],
+            cwd=repo,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == status, result.stderr
+        assert b"Traceback" not in result.stderr
+        if status == 2:
+            assert b"Linux or macOS" in result.stderr
